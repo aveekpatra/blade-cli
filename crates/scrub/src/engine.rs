@@ -221,6 +221,7 @@ impl Engine {
     pub fn close(&self, shared: &Shared) -> Result<String> {
         let mut p = shared.lock().unwrap();
         p.snapshot()?;
+        p.release();
         let name = p.name().to_string();
         drop(p);
         self.projects

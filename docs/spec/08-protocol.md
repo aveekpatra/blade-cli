@@ -42,7 +42,7 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 
 | Event | Sent when | Carries |
 |---|---|---|
-| `state` | after every change | the whole project |
+| `state` | after every change, and to a new subscriber | the whole project, plus `path`, `filmstrips` by source id, and `last`: who made the last change and what it was |
 | `opened`, `closed` | a project opens or closes | project name and path |
 | `job` | export or analysis progress | job id, kind, progress from 0 to 1, status |
 | `cache` | a filmstrip or peaks file is ready | source id, kind, path |

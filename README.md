@@ -6,7 +6,7 @@ You watch, scrub and leave comments in the app. The agent reads your comments, l
 
 Scrub cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
 
-**Status: M0, spec and skeleton.** The spec is complete. The core editing logic is written and tested. The engine answers `hello` and `status`; every other command returns `not_implemented`. The app runs on demo data. See the [roadmap](docs/spec/11-roadmap.md).
+**Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
 
 ## How it works
 

@@ -54,10 +54,10 @@ Several agents can use Scrub at once, each from its own shell, the way several a
 
 ## Inside the engine
 
-- One thread accepts connections. Each connection gets a thread that reads requests and writes responses.
-- Each open project has one owner thread. Requests for a project reach it through a channel, so edits apply one at a time in arrival order and project state needs no locks.
-- Media work runs on a worker pool sized to the number of cores: frames, sheets, filmstrips, waveform peaks. Exports run one at a time on their own thread.
-- Reads like `timeline`, `markers` and `status` are answered by the owner thread from memory.
+- One thread accepts connections. Each connection gets a thread that reads requests and writes responses. Events go out on the same connection, so writes to it take a lock.
+- Each open project has one lock. A request takes it, so edits to a project apply one at a time in arrival order. Requests for different projects run in parallel.
+- Media work never holds the project lock. A `frame` or `sheet` request takes the lock only to look up which source frames it needs, then decodes without it. Filmstrips and exports run on their own threads as jobs, and exports run one at a time.
+- Reads like `timeline`, `markers` and `status` are answered from memory.
 
 ## Where things live
 

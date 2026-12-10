@@ -224,7 +224,8 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
             continue;
         }
         let job = engine.new_job("filmstrip", &name, key.clone());
-        let (engine, shared, dir) = (engine.clone(), shared.clone(), dir.clone());
+        // Weak, so a job never keeps a closed project (and its lock) alive.
+        let (engine, project, dir) = (engine.clone(), Arc::downgrade(shared), dir.clone());
         thread::spawn(move || {
             let _ = fs::create_dir_all(&dir);
             let image = dir.join(format!("{key}.jpg"));
@@ -241,7 +242,9 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
                     let _ = fs::write(&meta, serde_json::to_vec(&value).unwrap_or_default());
                     engine.filmstrips.lock().unwrap().insert(key, value);
                     job.finish(JobState::Done(String::new()));
-                    engine.emit_state(&shared.lock().unwrap());
+                    if let Some(shared) = project.upgrade() {
+                        engine.emit_state(&shared.lock().unwrap());
+                    }
                 }
                 Err(error) => {
                     log(&format!("filmstrip for {} failed: {error}", s.path));

@@ -4,7 +4,7 @@ Scrub is a video editor. The user works in a macOS app and you work through the 
 
 ## This build
 
-Scrub 0.1 is a skeleton. `skill`, `version`, `doctor` and `status` work. Every other command answers `not_implemented`. Tell the user Scrub cannot edit video yet, and do not fall back to editing their files another way unless they ask.
+Scrub 0.2 can open footage, cut, look at frames, take notes and export. Not built yet: `audio`, `silence`, `show`, `play`, `say` and `wait` answer `not_implemented`, and the app draws no waveform. Work without them: use `sheet` to look, and tell the user in chat when a round of edits is ready.
 
 ## Start
 

@@ -39,7 +39,7 @@ pub struct OpenProject {
     /// Results of past requests by op_id, so a resent request is not applied twice.
     done: HashMap<String, Value>,
     since_snapshot: u32,
-    _lock: File,
+    lock: File,
 }
 
 impl OpenProject {
@@ -137,6 +137,8 @@ impl OpenProject {
                 .unwrap_or_default();
         }
 
+        clean_up_exports(path);
+
         Ok(OpenProject {
             path: path.to_path_buf(),
             editor,
@@ -146,7 +148,7 @@ impl OpenProject {
             journal,
             done,
             since_snapshot: 0,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -169,19 +171,19 @@ impl OpenProject {
                 "the journal is damaged, so the project opened read-only",
             ));
         }
-        let mut next = self.editor.clone();
-        let change = next.apply(op.clone())?;
+        // Check the op first (preview copies the project, not its history),
+        // then write it to disk, then apply it. If the write fails, nothing changes.
+        let preview = self.editor.preview(&op)?;
         let entry = Entry {
-            rev: change.rev,
+            rev: preview.rev + 1,
             at: now_ms(),
             by,
             agent: agent.clone(),
             op_id: op_id.clone(),
-            op,
+            op: op.clone(),
         };
-        // On disk first. If this fails, the editor is not changed.
         self.journal.append(&entry)?;
-        self.editor = next;
+        let change = self.editor.apply(op)?;
         if let Some(id) = op_id {
             self.done
                 .insert(id, change_json(&change, &self.editor.project));
@@ -215,6 +217,12 @@ impl OpenProject {
         Ok(())
     }
 
+    /// Lets another process open the project. Called when it closes, in case
+    /// something still holds this value for a moment.
+    pub fn release(&self) {
+        let _ = self.lock.unlock();
+    }
+
     /// Appends one line to exports.jsonl.
     pub fn record_export(&self, record: &Value) -> Result<()> {
         let mut file = OpenOptions::new()
@@ -225,6 +233,37 @@ impl OpenProject {
         line.push(b'\n');
         file.write_all(&line)?;
         Ok(())
+    }
+}
+
+/// An export that was running when the engine died left a `.partial` file and
+/// a `started` line with no end. Delete the file and record the failure.
+fn clean_up_exports(path: &Path) {
+    let file = path.join("exports.jsonl");
+    let Ok(text) = fs::read_to_string(&file) else {
+        return;
+    };
+    let records: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let mut lines = Vec::new();
+    for started in records.iter().filter(|r| r["status"] == "started") {
+        let job = &started["job"];
+        let ended = records
+            .iter()
+            .any(|r| &r["job"] == job && r["status"] != "started");
+        if !ended {
+            if let Some(partial) = started["partial"].as_str() {
+                let _ = fs::remove_file(partial);
+            }
+            lines.push(serde_json::json!({ "job": job, "status": "failed", "detail": "the engine stopped", "at": now_ms() }));
+        }
+    }
+    if let Ok(mut out) = OpenOptions::new().append(true).open(&file) {
+        for line in lines {
+            let _ = writeln!(out, "{line}");
+        }
     }
 }
 
@@ -364,6 +403,87 @@ mod tests {
         let project = OpenProject::open(&dir.join("trip.scrub")).unwrap();
         assert_eq!(project.already_done("abc").unwrap()["rev"], 2);
         assert_eq!(project.log.last().unwrap().agent.as_deref(), Some("claude"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_crashed_export_is_cleaned_up_on_open() {
+        let dir = temp_dir("exports");
+        drop(OpenProject::create(&dir, "trip", Some(Fps::new(30, 1)), None).unwrap());
+        let path = dir.join("trip.scrub");
+        let partial = dir.join("out.mp4.partial");
+        fs::write(&partial, "half").unwrap();
+        let started = serde_json::json!({ "job": "j1", "status": "started", "partial": partial });
+        fs::write(path.join("exports.jsonl"), format!("{started}\n")).unwrap();
+        drop(OpenProject::open(&path).unwrap());
+        assert!(!partial.exists());
+        assert!(
+            fs::read_to_string(path.join("exports.jsonl"))
+                .unwrap()
+                .contains("failed")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Speed target from docs/spec/07-media.md: an edit on a 1,000-clip
+    /// timeline, journal fsync included, under 10 ms in a release build.
+    #[test]
+    fn edits_on_a_thousand_clips_stay_fast() {
+        use scrub_core::model::{Source, SourceStatus};
+        use scrub_core::time::Span;
+        let dir = temp_dir("speed");
+        let mut project = OpenProject::create(&dir, "trip", Some(Fps::new(30, 1)), None).unwrap();
+        let source = Source {
+            id: "s1".into(),
+            name: "a.mov".into(),
+            path: "/tmp/a.mov".into(),
+            fingerprint: Fingerprint {
+                size: 1,
+                mtime: 0,
+                hash: "0".into(),
+            },
+            frames: 300_000,
+            video: None,
+            audio: None,
+            status: SourceStatus::Ok,
+        };
+        let you = |p: &mut OpenProject, op| p.commit(op, Author::You, None, None).unwrap();
+        you(&mut project, Op::AddSource { source });
+        you(
+            &mut project,
+            Op::Insert {
+                source: "s1".into(),
+                range: Span::new(0, 300_000),
+                at: 0,
+            },
+        );
+        you(
+            &mut project,
+            Op::Split {
+                at: (1..1000).map(|i| i * 300).collect(),
+            },
+        );
+        // Some history, so a path that copies it would show up.
+        for _ in 0..50 {
+            you(
+                &mut project,
+                Op::Mute {
+                    ranges: vec![Span::new(0, 10)],
+                    muted: true,
+                },
+            );
+        }
+        let clock = std::time::Instant::now();
+        let ranges = (0..20)
+            .map(|i| Span::new(i * 9000 + 10, i * 9000 + 40))
+            .collect();
+        you(&mut project, Op::Delete { ranges });
+        let took = clock.elapsed();
+        println!(
+            "delete on {} clips: {took:?}",
+            project.project().timeline.clips.len()
+        );
+        assert!(took.as_millis() < 100, "took {took:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 

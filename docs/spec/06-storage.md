@@ -31,14 +31,13 @@ Each line is one change:
 ## Opening a project
 
 1. Take the lock. If another process holds it, fail with `project_locked`.
-2. Read `project.json` and note its revision N.
-3. Read `journal.jsonl` and apply every entry after N.
-4. If the last line is cut off or does not parse, a crash happened while it was being written. No client was ever told that change succeeded. Truncate the file after the last good line, log it, and send a `recovered` event so the app can say so.
-5. If a line in the middle does not parse, something else damaged the file. Load everything before it, open the project read-only, and tell the person. Never guess.
+2. Read `journal.jsonl` and replay it from the first entry. Replaying a few thousand edits takes milliseconds, and it rebuilds the undo history too.
+3. If the last line is cut off or does not parse, a crash happened while it was being written. No client was ever told that change succeeded. Truncate the file after the last good line, log it, and send a `recovered` event so the app can say so.
+4. If a line in the middle does not parse, something else damaged the file. Load everything before it, open the project read-only, and tell the person. Never guess.
 
-If `project.json` is missing or broken, the engine rebuilds it by replaying the whole journal.
+`project.json` is for people to read and for a person to rescue a project by hand if the journal is ever lost. The engine does not need it to open a project, and rewrites it from the journal.
 
-Undo history and older revisions also come from the journal, so `scrub undo` and `scrub restore` work after a restart.
+Undo history and older revisions come from the journal, so `scrub undo` and `scrub restore` work after a restart.
 
 ## Lock
 
