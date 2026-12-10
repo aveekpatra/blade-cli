@@ -2,49 +2,73 @@ import SwiftUI
 import AVFoundation
 
 /// AVPlayerLayer in SwiftUI. Decoding and display stay on the hardware path.
-/// Used from M1, when the engine sends real projects.
+/// The layer rounds its own corners, which costs nothing per frame, where a
+/// SwiftUI clip over video would.
 struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
+    var cornerRadius: CGFloat = 0
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         let layer = AVPlayerLayer(player: player)
         layer.videoGravity = .resizeAspect
-        layer.backgroundColor = NSColor.black.cgColor
+        // The panel behind is black and already rounded; the letterbox shows it.
+        layer.backgroundColor = NSColor.clear.cgColor
+        layer.cornerRadius = cornerRadius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
         view.layer = layer
         view.wantsLayer = true
         return view
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
+        guard let layer = view.layer as? AVPlayerLayer else { return }
+        if layer.player !== player { layer.player = player }
+        if layer.cornerRadius != cornerRadius { layer.cornerRadius = cornerRadius }
     }
 }
 
 /// Turns a timeline into an AVMutableComposition: one insertTimeRange per
-/// clip, audio on its own track so muted clips can leave it out.
+/// clip, audio on its own track so muted clips can leave it out. Each
+/// source's asset, tracks and video start are loaded once and kept, so a
+/// rebuild after an edit does no file work.
 /// See "Playback in the app" in docs/spec/07-media.md.
-enum CompositionBuilder {
-    static func build(_ project: ProjectState) async throws -> AVMutableComposition {
+@MainActor
+final class CompositionBuilder {
+    /// What a rebuild needs from one source file.
+    private struct Media {
+        var asset: AVURLAsset
+        var video: AVAssetTrack?
+        /// Source frame 0 is the first video frame, which may not be at time 0.
+        var videoStart: CMTime
+        var audio: AVAssetTrack?
+    }
+
+    private var media: [String: Media] = [:]
+
+    func build(_ project: ProjectState) async throws -> AVMutableComposition {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
         else { return composition }
 
-        var assets: [String: AVURLAsset] = [:]
+        // Forget files the project no longer uses.
+        let paths = Set(project.sources.map(\.path))
+        media = media.filter { paths.contains($0.key) }
+
+        let sources = Dictionary(project.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var cursor = CMTime.zero
         for clip in project.timeline {
-            guard let source = project.source(clip.source), !source.isOffline else { continue }
-            let asset = assets[source.id] ?? AVURLAsset(url: URL(fileURLWithPath: source.path))
-            assets[source.id] = asset
+            try Task.checkCancellation()
+            guard let source = sources[clip.source], !source.isOffline else { continue }
+            let file = try await load(source.path)
 
-            let range = CMTimeRange(start: time(clip.srcIn, project.fps), end: time(clip.srcOut, project.fps))
-            if let track = try await asset.loadTracks(withMediaType: .video).first {
-                // Source frame 0 is the first video frame, which may not be at time 0.
-                let offset = try await track.load(.timeRange).start
-                try video.insertTimeRange(CMTimeRange(start: range.start + offset, duration: range.duration), of: track, at: cursor)
+            let range = CMTimeRange(start: Self.time(clip.srcIn, project.fps), end: Self.time(clip.srcOut, project.fps))
+            if let track = file.video {
+                try video.insertTimeRange(CMTimeRange(start: range.start + file.videoStart, duration: range.duration), of: track, at: cursor)
             }
-            if !clip.isMuted, let track = try await asset.loadTracks(withMediaType: .audio).first {
+            if !clip.isMuted, let track = file.audio {
                 try audio.insertTimeRange(range, of: track, at: cursor)
             }
             cursor = cursor + range.duration
@@ -52,8 +76,19 @@ enum CompositionBuilder {
         return composition
     }
 
+    private func load(_ path: String) async throws -> Media {
+        if let known = media[path] { return known }
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        let video = try await asset.loadTracks(withMediaType: .video).first
+        let videoStart = try await video?.load(.timeRange).start ?? .zero
+        let audio = try await asset.loadTracks(withMediaType: .audio).first
+        let loaded = Media(asset: asset, video: video, videoStart: videoStart, audio: audio)
+        media[path] = loaded
+        return loaded
+    }
+
     /// Exact time of a frame at the project rate.
-    static func time(_ frame: Int, _ fps: Fps) -> CMTime {
+    nonisolated static func time(_ frame: Int, _ fps: Fps) -> CMTime {
         CMTime(value: CMTimeValue(frame * fps.den), timescale: CMTimeScale(fps.num))
     }
 }

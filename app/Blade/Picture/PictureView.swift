@@ -9,18 +9,7 @@ struct PictureView: View {
     @State private var hovering = false
 
     var body: some View {
-        ZStack {
-            Color.black
-            if store.project.timeline.isEmpty {
-                emptyState
-            } else if let playback = store.playback {
-                PlayerView(player: playback.player).allowsHitTesting(false)
-            } else if let current = store.project.clip(at: store.playhead) {
-                standIn(current.clip)
-                    .aspectRatio(CGFloat(store.project.size.width) / CGFloat(max(store.project.size.height, 1)), contentMode: .fit)
-            }
-        }
-        .clipShape(Theme.panel)
+        picture
         .contentShape(Theme.panel)
         .onTapGesture { store.togglePlay() }
         .overlay(alignment: .bottom) {
@@ -37,15 +26,24 @@ struct PictureView: View {
         }
     }
 
-    /// A flat frame in the source's color, so cuts between sources read as cuts.
-    private func standIn(_ clip: Clip) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            Demo.tint(for: clip.source)
-            RadialGradient(colors: [.clear, .black.opacity(0.45)], center: .center, startRadius: 120, endRadius: 900)
-            Text(store.project.source(clip.source)?.name ?? clip.source)
-                .font(.mono(11))
-                .foregroundStyle(Theme.tertiary)
-                .padding(14)
+    @ViewBuilder private var picture: some View {
+        if !store.project.timeline.isEmpty, let playback = store.playback {
+            // The video layer rounds its own corners: a SwiftUI clip over
+            // video costs an offscreen pass on every frame.
+            ZStack {
+                Theme.panel.fill(Color.black)
+                PlayerView(player: playback.player, cornerRadius: Theme.pictureRadius).allowsHitTesting(false)
+            }
+        } else {
+            ZStack {
+                Color.black
+                if store.project.timeline.isEmpty {
+                    emptyState
+                } else {
+                    StandIn()
+                }
+            }
+            .clipShape(Theme.panel)
         }
     }
 
@@ -53,6 +51,26 @@ struct PictureView: View {
         VStack(spacing: 6) {
             Text("Drop videos here").font(.system(size: 13)).foregroundStyle(Theme.secondary)
             Text("blade open <files>").font(.mono(11)).foregroundStyle(Theme.tertiary)
+        }
+    }
+}
+
+/// The demo's picture: a flat frame in the source's color, so cuts between
+/// sources read as cuts. Its own view, because it follows the playhead.
+private struct StandIn: View {
+    @Environment(ProjectStore.self) private var store
+
+    var body: some View {
+        if let clip = store.index.clip(at: store.playhead)?.clip {
+            ZStack(alignment: .bottomLeading) {
+                Demo.tint(for: clip.source)
+                RadialGradient(colors: [.clear, .black.opacity(0.45)], center: .center, startRadius: 120, endRadius: 900)
+                Text(store.project.source(clip.source)?.name ?? clip.source)
+                    .font(.mono(11))
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(14)
+            }
+            .aspectRatio(CGFloat(store.project.size.width) / CGFloat(max(store.project.size.height, 1)), contentMode: .fit)
         }
     }
 }

@@ -64,7 +64,9 @@ The engine reads what is on screen and what is said once per source, on this Mac
 
 The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
 
-The composition is rebuilt on every revision. For a few hundred clips that takes about a millisecond. The playhead keeps its place in the footage across rebuilds: if the agent deletes something before the playhead, the playhead moves left with the frame it was on.
+The composition is rebuilt when the timeline or the sources change. Each source file's asset, tracks and first video time are loaded once and kept, so a rebuild does no file work; for a few hundred clips it takes about a millisecond. A newer revision cancels a rebuild in progress. The playhead keeps its place in the footage across rebuilds: if the agent deletes something before the playhead, the playhead moves left with the frame it was on. The new item is sought to the playhead before it replaces the old one, and the old one keeps playing until then, so playback runs on through an agent's edit.
+
+While playing, the playhead moves once per frame of the project.
 
 Scrubbing seeks with zero tolerance. While one seek is in flight, a newer target replaces the pending one instead of queueing behind it, so dragging stays smooth on long-GOP phone footage.
 
@@ -98,5 +100,5 @@ These are acceptance tests. Measure on an M1 MacBook Air with 1080p H.264 and 4K
 | `find`, `text` or `transcript` once read | under 50 ms |
 | Copy export | disk speed |
 | H.264 export at 1080p | at least 8x real time |
-| App timeline redraw | under 4 ms |
+| App timeline redraw, 1,000 clips and 100 notes | under 4 ms |
 | Engine memory with one hour of footage open | under 150 MB |

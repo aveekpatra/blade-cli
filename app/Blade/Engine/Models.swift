@@ -143,36 +143,14 @@ struct ProjectState: Codable, Equatable, Sendable {
 
     func source(_ id: String) -> Source? { sources.first { $0.id == id } }
 
-    /// Each clip with the frame it starts at.
+    /// Each clip with the frame it starts at. Builds a new array: per state,
+    /// not per frame. Drawing uses `TimelineIndex`.
     var placed: [(start: Int, clip: Clip)] {
         var start = 0
         return timeline.map { clip in
             defer { start += clip.length }
             return (start, clip)
         }
-    }
-
-    /// First place a source frame shows on the timeline.
-    func position(of anchor: Anchor) -> Int? {
-        placed.first { $0.clip.source == anchor.source && $0.clip.srcIn <= anchor.frame && anchor.frame < $0.clip.srcOut }
-            .map { $0.start + anchor.frame - $0.clip.srcIn }
-    }
-
-    /// Where a marker is now: start and end (exclusive), or nil when its footage was cut.
-    func span(of marker: Marker) -> Range<Int>? {
-        let start = position(of: marker.at)
-        guard let last = marker.last else { return start.map { $0..<($0 + 1) } }
-        switch (start, position(of: last)) {
-        case let (s?, l?): return min(s, l)..<(max(s, l) + 1)
-        case let (s?, nil): return s..<(s + 1)
-        case let (nil, l?): return l..<(l + 1)
-        default: return nil
-        }
-    }
-
-    /// The clip under a timeline frame.
-    func clip(at frame: Int) -> (start: Int, clip: Clip)? {
-        placed.first { $0.start <= frame && frame < $0.start + $0.clip.length }
     }
 
     /// The window title: the first file on the timeline with its extension,
@@ -189,6 +167,115 @@ struct ProjectState: Codable, Equatable, Sendable {
         let stem = (first as NSString).deletingPathExtension
         return (file, plain(stem) == plain(name) ? nil : name)
     }
+}
+
+/// What the timeline needs to find things fast, worked out once per state
+/// instead of on every frame: where each clip starts, each source's clips
+/// by source frame, and where every note is now.
+struct TimelineIndex: Sendable {
+    /// Start frame of each clip, in timeline order.
+    private(set) var starts: [Int] = []
+    private(set) var length = 0
+    private var timeline: [Clip] = []
+    /// Per source: clip positions sorted by `srcIn`, and the furthest
+    /// `srcOut` up to each of them, so a lookup can stop early.
+    private var bySource: [String: (clips: [Int], reach: [Int])] = [:]
+    private var offline: Set<String> = []
+    /// Note spans in the order of `markers`; nil when the footage was cut.
+    private(set) var spans: [Range<Int>?] = []
+    private var spanByID: [String: Range<Int>] = [:]
+
+    init() {}
+
+    init(_ state: ProjectState) {
+        timeline = state.timeline
+        starts.reserveCapacity(timeline.count)
+        var start = 0
+        var groups: [String: [Int]] = [:]
+        for (i, clip) in timeline.enumerated() {
+            starts.append(start)
+            start += clip.length
+            groups[clip.source, default: []].append(i)
+        }
+        length = start
+        for (source, clips) in groups {
+            let sorted = clips.sorted { (timeline[$0].srcIn, $0) < (timeline[$1].srcIn, $1) }
+            var reach: [Int] = []
+            reach.reserveCapacity(sorted.count)
+            var furthest = Int.min
+            for i in sorted {
+                furthest = max(furthest, timeline[i].srcOut)
+                reach.append(furthest)
+            }
+            bySource[source] = (sorted, reach)
+        }
+        offline = Set(state.sources.filter(\.isOffline).map(\.id))
+        spans = state.markers.map { span(of: $0) }
+        for (marker, span) in zip(state.markers, spans) {
+            if let span, spanByID[marker.id] == nil { spanByID[marker.id] = span }
+        }
+    }
+
+    var count: Int { starts.count }
+
+    func isOffline(_ source: String) -> Bool { offline.contains(source) }
+
+    /// The clip at a position in the timeline, with its start frame.
+    func placed(_ i: Int) -> (start: Int, clip: Clip) { (starts[i], timeline[i]) }
+
+    /// Position of the first clip that ends after `frame`.
+    func firstClip(endingAfter frame: Int) -> Int {
+        var low = 0, high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] + timeline[mid].length > frame { high = mid } else { low = mid + 1 }
+        }
+        return low
+    }
+
+    /// The clip under a timeline frame.
+    func clip(at frame: Int) -> (start: Int, clip: Clip)? {
+        guard frame >= 0 else { return nil }
+        let i = firstClip(endingAfter: frame)
+        guard i < starts.count, starts[i] <= frame else { return nil }
+        return placed(i)
+    }
+
+    /// First place a source frame shows on the timeline.
+    func position(of anchor: Anchor) -> Int? {
+        guard let (clips, reach) = bySource[anchor.source] else { return nil }
+        // Clips that start at or before the frame, found by binary search.
+        var low = 0, high = clips.count
+        while low < high {
+            let mid = (low + high) / 2
+            if timeline[clips[mid]].srcIn <= anchor.frame { low = mid + 1 } else { high = mid }
+        }
+        // Walk back while some clip so far still reaches past the frame, and
+        // keep the one earliest on the timeline.
+        var best: Int?
+        var j = low - 1
+        while j >= 0, reach[j] > anchor.frame {
+            let i = clips[j]
+            if anchor.frame < timeline[i].srcOut, i < (best ?? .max) { best = i }
+            j -= 1
+        }
+        return best.map { starts[$0] + anchor.frame - timeline[$0].srcIn }
+    }
+
+    /// Where a marker is now: start and end (exclusive), or nil when its footage was cut.
+    func span(of marker: Marker) -> Range<Int>? {
+        let start = position(of: marker.at)
+        guard let last = marker.last else { return start.map { $0..<($0 + 1) } }
+        switch (start, position(of: last)) {
+        case let (s?, l?): return min(s, l)..<(max(s, l) + 1)
+        case let (s?, nil): return s..<(s + 1)
+        case let (nil, l?): return l..<(l + 1)
+        default: return nil
+        }
+    }
+
+    /// A note's span from the last state, by id.
+    func span(id: String) -> Range<Int>? { spanByID[id] }
 }
 
 /// Where a source's thumbnails are in its sprite: left to right, top to bottom.

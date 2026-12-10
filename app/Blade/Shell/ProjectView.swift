@@ -19,7 +19,7 @@ struct ProjectView: View {
             PictureView()
                 .padding(.horizontal, Theme.edge)
                 .padding(.top, 2)
-            timeRow
+            TimeRow()
             StripView()
                 .frame(height: StripView.height)
                 .padding([.horizontal, .bottom], Theme.edge)
@@ -57,27 +57,6 @@ struct ProjectView: View {
         .task(id: store.rate) { await play() }
     }
 
-    private var timeRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(store.fps.clock(store.playhead)).font(.mono(12, weight: .medium)).foregroundStyle(Theme.primary)
-            Text(verbatim: "f\(store.playhead)").font(.mono(11)).foregroundStyle(Theme.tertiary)
-            if let selection = store.selection {
-                Text("\(store.fps.clock(selection.lowerBound))..\(store.fps.clock(selection.upperBound))")
-                    .font(.mono(11)).foregroundStyle(Theme.secondary)
-                    .padding(.leading, 12)
-            }
-            Spacer()
-            Text(store.fps.clock(store.project.length)).font(.mono(12)).foregroundStyle(Theme.secondary)
-        }
-        .padding(.horizontal, Theme.edge + 6)
-        .frame(height: 32)
-        .overlay {
-            if let hint = store.lockHint {
-                LockHint(text: hint)
-            }
-        }
-    }
-
     /// A live project plays through AVPlayer; the demo walks the playhead itself.
     private func play() async {
         if let playback = store.playback {
@@ -88,7 +67,34 @@ struct ProjectView: View {
         while store.rate != 0, !Task.isCancelled {
             try? await Task.sleep(for: tick)
             let next = store.playhead + store.rate
-            if next < 0 || next >= store.project.length { store.rate = 0 } else { store.seek(next) }
+            if next < 0 || next >= store.index.length { store.rate = 0 } else { store.seek(next) }
+        }
+    }
+}
+
+/// The playhead time, its frame and the timeline's length. Its own view,
+/// because it changes every frame while playing and the window's body should not.
+private struct TimeRow: View {
+    @Environment(ProjectStore.self) private var store
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(store.fps.clock(store.playhead)).font(.mono(12, weight: .medium)).foregroundStyle(Theme.primary)
+            Text(verbatim: "f\(store.playhead)").font(.mono(11)).foregroundStyle(Theme.tertiary)
+            if let selection = store.selection {
+                Text("\(store.fps.clock(selection.lowerBound))..\(store.fps.clock(selection.upperBound))")
+                    .font(.mono(11)).foregroundStyle(Theme.secondary)
+                    .padding(.leading, 12)
+            }
+            Spacer()
+            Text(store.fps.clock(store.index.length)).font(.mono(12)).foregroundStyle(Theme.secondary)
+        }
+        .padding(.horizontal, Theme.edge + 6)
+        .frame(height: 32)
+        .overlay {
+            if let hint = store.lockHint {
+                LockHint(text: hint)
+            }
         }
     }
 }

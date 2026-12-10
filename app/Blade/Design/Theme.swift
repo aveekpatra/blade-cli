@@ -20,6 +20,10 @@ enum Theme {
     static let stripPadding: CGFloat = 4
     static let clipRadius: CGFloat = 4
 
+    /// The picture panel's radius, for the video layer, which rounds its own
+    /// corners. Matches `panel` at the window's inset.
+    static let pictureRadius: CGFloat = 8
+
     /// Panels take the window's radius minus their inset.
     static let panel = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
 }

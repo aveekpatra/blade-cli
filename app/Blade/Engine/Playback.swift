@@ -1,14 +1,19 @@
 import AVFoundation
+import QuartzCore
 
 /// Plays a project through AVPlayer. The composition is rebuilt on every
-/// timeline change; the playhead keeps its frame. Seeks are exact, and while
-/// one is in flight a newer target replaces the waiting one instead of queueing.
+/// timeline change, from assets kept per source file; the new item is sought
+/// to the playhead before it replaces the old one, so playing on through an
+/// agent's edit does not jump. Seeks are exact, and while one is in flight a
+/// newer target replaces the waiting one instead of queueing.
 /// See "Playback in the app" in docs/spec/07-media.md.
 @MainActor
 final class Playback {
     let player = AVPlayer()
     private weak var store: ProjectStore?
     private var observer: Any?
+    private var observerFps: Fps?
+    private let builder = CompositionBuilder()
     private var building: Task<Void, Never>?
     private var fps = Fps(30)
     private var seeking = false
@@ -17,21 +22,46 @@ final class Playback {
     init(store: ProjectStore) {
         self.store = store
         player.actionAtItemEnd = .pause
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] time in
+        observe(fps)
+    }
+
+    /// The playhead moves once per frame of the project, not faster.
+    private func observe(_ fps: Fps) {
+        guard fps != observerFps else { return }
+        if let observer { player.removeTimeObserver(observer) }
+        observerFps = fps
+        observer = player.addPeriodicTimeObserver(forInterval: CompositionBuilder.time(1, fps), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
         }
     }
 
-    /// Rebuilds the composition for a new timeline.
+    /// Rebuilds the composition for a new timeline. The old item keeps
+    /// playing until the new one is ready.
     func load(_ project: ProjectState) {
         building?.cancel()
         fps = project.fps
+        observe(fps)
+        let started = CACurrentMediaTime()
+        let length = project.length
         building = Task {
-            guard let composition = try? await CompositionBuilder.build(project), !Task.isCancelled else { return }
-            let resume = player.rate
-            player.replaceCurrentItem(with: AVPlayerItem(asset: composition))
-            seek(frame: store?.playhead ?? 0)
-            if resume != 0 { player.rate = resume }
+            let composition = try? await builder.build(project)
+            guard !Task.isCancelled else { return }
+            defer { building = nil }
+            guard let composition, let store else { return }
+            // Where the playhead is now, in the new timeline: it was moved
+            // to the same footage when the state came, and has played on since.
+            let rate = player.rate
+            var frame = store.playhead
+            if rate != 0 {
+                frame += Int(((CACurrentMediaTime() - started) * Double(rate) * fps.value).rounded())
+            }
+            frame = min(max(frame, 0), max(length - 1, 0))
+            let item = AVPlayerItem(asset: composition)
+            // Sought before it is attached, so it starts decoding at the playhead.
+            item.seek(to: CompositionBuilder.time(frame, fps), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            player.replaceCurrentItem(with: item)
+            if rate != 0 { player.rate = rate }
+            store.playerMoved(to: frame)
         }
     }
 
@@ -65,9 +95,12 @@ final class Playback {
     }
 
     private func tick(_ time: CMTime) {
-        guard let store, player.rate != 0, !seeking else { return }
-        let frame = Int((time.seconds * fps.value).rounded(.down))
+        // While a new composition builds, the old item's times belong to the
+        // old timeline; the playhead waits for the swap.
+        guard let store, player.rate != 0, !seeking, building == nil else { return }
+        // A hair over the exact time, so a tick on a frame boundary lands on that frame.
+        let frame = Int((time.seconds * fps.value + 0.001).rounded(.down))
         store.playerMoved(to: frame)
-        if frame >= store.project.length - 1 { store.rate = 0 }
+        if frame >= store.index.length - 1 { store.rate = 0 }
     }
 }
