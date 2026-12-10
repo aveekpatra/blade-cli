@@ -111,7 +111,8 @@ Mouse: click the picture's play button, or the 5 s buttons beside it. Click the 
 
 While an agent holds the timeline (see [Editing](04-editing.md#one-editor-at-a-time)):
 
-- A 2 pt blue frame with a soft glow surrounds the window's content, like ego-browser's agent frame. It fades in and out over 200 ms because the agent caused it, and never takes clicks.
+- The window stays clear so the person can watch the agent's changes land. A quiet 1 pt blue edge with a soft glow says it is busy. It fades in and out over 200 ms because the agent caused it, and never takes clicks.
+- When the pointer is over the window, the content frosts over (a thin material and a dark tint) with a lock icon, `claude is working`, its latest step, a blue Take Over button and the line `Edits wait until you take over. Move the pointer away to watch.` The veil takes every click, so nothing under it changes by mistake. It fades in and out over 180 ms with the pointer, and stays away while a note is being written or the keys sheet is open.
 - The title bar says `claude is working`, then its latest step in a dimmer tone, and a blue outlined Take Over button. Cmd-. does the same.
 - Play, pause, seek, I and O, notes and export work as always. A timeline edit, a drop or undo changes nothing; a capsule in the time row says `claude is working. Take over to edit` with the Cmd-. keycap for 2 seconds. If the engine answers an edit with `locked`, the app shows the same capsule.
 

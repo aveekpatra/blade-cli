@@ -57,6 +57,13 @@ final class ProjectStore {
     }
 
     var agentHolds: Bool { lock?.holder == .agent }
+
+    /// The agent's latest step: what it just did, else what it is reading.
+    var agentStep: String {
+        guard let lock, lock.holder == .agent else { return "" }
+        if let activity, activity.who == lock.agent, activity.tone == .agent { return activity.text }
+        return lock.doing
+    }
     var personHolds: Bool { lock?.holder == .person }
 
     enum Composer: Equatable {
@@ -510,7 +517,7 @@ final class ProjectStore {
             project.markers = []
         case "playing":
             rate = 1
-        case "locked", "lockhint":
+        case "locked", "lockhint", "lockveil":
             activity = nil
             lock = Lock(holder: .agent, agent: "claude", doing: "searching for \"outlook\"",
                         until: Date().addingTimeInterval(600))

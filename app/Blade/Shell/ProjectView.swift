@@ -5,6 +5,14 @@ import SwiftUI
 struct ProjectView: View {
     @Environment(ProjectStore.self) private var store
     @FocusState private var focused: Bool
+    /// The pointer is over the window's content.
+    @State private var hovering = ProcessInfo.processInfo.environment["BLADE_STATE"] == "lockveil"
+
+    /// While an agent holds the timeline, the window stays clear so the
+    /// person can watch the changes land. Pointing at it frosts it over.
+    private var veiled: Bool {
+        store.agentHolds && hovering && store.composer == nil && !store.showKeys
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,8 +26,21 @@ struct ProjectView: View {
         }
         .background(Theme.background)
         .overlay {
-            if store.agentHolds {
+            if store.agentHolds && !veiled {
                 LockFrame().transition(.opacity)
+            }
+        }
+        .overlay {
+            if veiled {
+                LockVeil().transition(.opacity)
+            }
+        }
+        // The pointer, not a key, shows and hides the veil, so it may fade.
+        .animation(.easeOut(duration: 0.18), value: veiled)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: if !hovering { hovering = true }
+            case .ended: hovering = false
             }
         }
         .overlay { if store.showKeys { KeysSheet() } }
@@ -136,17 +157,84 @@ private struct KeyHandling: ViewModifier {
     }
 }
 
-/// The agent holds the timeline: a blue frame with a soft glow around the
-/// window, like ego-browser's frame around a page an agent drives. It fades
-/// in and out with the lock, which the agent causes. It never takes clicks.
+/// The agent holds the timeline and the pointer is elsewhere: a quiet blue
+/// edge, so the window says "busy" without hiding the agent's changes. It
+/// fades in and out with the lock, which the agent causes. No clicks.
 struct LockFrame: View {
     var body: some View {
         ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true)
-            .stroke(Ink.agent.opacity(0.85), lineWidth: 2)
-            .shadow(color: Ink.agent.opacity(0.6), radius: 8)
-            .shadow(color: Ink.agent.opacity(0.25), radius: 18)
-            .padding(3)
+            .stroke(Ink.agent.opacity(0.45), lineWidth: 1)
+            .shadow(color: Ink.agent.opacity(0.35), radius: 6)
+            .padding(2)
             .allowsHitTesting(false)
+    }
+}
+
+/// The agent holds the timeline and the pointer is over the window: the
+/// content frosts over with a lock, what the agent is doing, and the way to
+/// take over. It takes every click, so nothing under it changes by mistake.
+/// Moving the pointer away clears it, so the person can watch again.
+struct LockVeil: View {
+    @Environment(ProjectStore.self) private var store
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            Color.black.opacity(0.32)
+            VStack(spacing: 16) {
+                ZStack {
+                    Circle().fill(Ink.agent.opacity(0.16))
+                    Circle().strokeBorder(Ink.agent.opacity(0.35), lineWidth: 1)
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Ink.agent)
+                }
+                .frame(width: 52, height: 52)
+                VStack(spacing: 5) {
+                    Text(verbatim: "\(store.lock?.agent ?? "The agent") is working")
+                        .font(.system(size: 17, weight: .semibold))
+                        .tracking(-0.2)
+                        .foregroundStyle(Theme.primary)
+                    if !store.agentStep.isEmpty {
+                        Text(verbatim: store.agentStep)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 420)
+                    }
+                }
+                Button(action: store.takeOver) {
+                    HStack(spacing: 10) {
+                        Text("Take over").font(.system(size: 13, weight: .semibold))
+                        HStack(spacing: 1) {
+                            Image(systemName: "command").font(.system(size: 10, weight: .semibold))
+                            Text(verbatim: ".").font(.system(size: 13, weight: .bold))
+                        }
+                        .foregroundStyle(Color.white.opacity(0.7))
+                    }
+                }
+                .buttonStyle(TakeOverButton())
+                Text("Edits wait until you take over. Move the pointer away to watch.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
+    }
+}
+
+/// Blue capsule that sinks a little while pressed.
+private struct TakeOverButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 16)
+            .frame(height: 32)
+            .background(Ink.agent.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
