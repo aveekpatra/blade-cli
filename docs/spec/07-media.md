@@ -1,0 +1,80 @@
+# Media and performance
+
+On macOS all media work goes through AVFoundation and VideoToolbox, called from Rust through the objc2 crates. Scrub decodes nothing it does not need.
+
+## Backend
+
+The engine talks to media through one trait in `scrub-media`:
+
+```rust
+pub trait MediaBackend: Send + Sync {
+    fn probe(&self, path: &Path) -> Result<Probe>;
+    fn frame_index(&self, path: &Path) -> Result<FrameIndex>;
+    fn frames(&self, requests: &[FrameRequest]) -> Result<Vec<PathBuf>>;
+    fn filmstrip(&self, path: &Path, out: &Path) -> Result<()>;
+    fn peaks(&self, path: &Path, out: &Path) -> Result<()>;
+    fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32)) -> Result<()>;
+}
+```
+
+The AVFoundation backend is the only one for now. An ffmpeg backend would make Scrub run on Linux and Windows without changes elsewhere.
+
+## Import
+
+1. Probe. Reads the file header only: tracks, codecs, size, duration, rotation, nominal frame rate. A few milliseconds.
+2. Frame index. Walks the sample table with `AVSampleCursor` to get every frame's time and whether it is a keyframe. This reads the file's index, not its video data, so an hour of footage takes well under 100 ms. The result goes to the cache.
+3. Filmstrip and waveform peaks start in the background. The source can be edited before they finish.
+
+## Frames for the agent
+
+- One `AVAssetImageGenerator` stays open per source with zero time tolerance, so the frame is exact. It decodes forward from the keyframe before the target.
+- `maximumSize` is set to the requested width, so the decoder scales while it decodes.
+- The rotation stored in the file is applied, so phone videos come out upright.
+- Frames are written as JPEG at quality 0.8 through ImageIO.
+- Results are cached by source fingerprint, source frame and width. Asking for the same frame again costs one file lookup.
+- A sheet's frames are sorted by source and time before decoding, so frames that share a keyframe interval decode in one pass. Different sources decode in parallel.
+- Sheets are drawn with Core Graphics: tiles in a grid, a 20 px label bar under each tile, and a colored corner tag on any tile covered by a marker.
+
+## Filmstrips
+
+One thumbnail per second of source, 90 px high, taken with half a second of tolerance so each comes from the nearest keyframe and needs no extra decoding. Stored as one JPEG sprite sheet per source plus a small JSON index of tile times. The app draws a thumbnail by cropping the sprite. When zoomed in past one thumbnail per second, the app asks the engine for more frames in the visible stretch only.
+
+## Waveform peaks
+
+The audio track is decoded once with `AVAssetReader` to 32-bit float and mixed to mono. For every 256 samples the engine stores the minimum and maximum as signed bytes. At 48 kHz that is 188 pairs per second, about 1.3 MB per hour. Zoomed-out views read merged levels of 4x, 16x and 64x that are stored next to it. `scrub audio` and `scrub silence` read the same peaks, so they decode nothing.
+
+## Playback in the app
+
+The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
+
+The composition is rebuilt on every revision. For a few hundred clips that takes about a millisecond. The playhead keeps its place in the footage across rebuilds: if the agent deletes something before the playhead, the playhead moves left with the frame it was on.
+
+Scrubbing seeks with zero tolerance. While one seek is in flight, a newer target replaces the pending one instead of queueing behind it, so dragging stays smooth on long-GOP phone footage.
+
+## Export
+
+There are two paths.
+
+Copy. If every clip's video shares codec, size and frame rate, and every clip's audio shares codec, sample rate and channels, the engine builds the composition and exports it with the passthrough preset. Nothing is decoded or encoded, so the export runs at disk speed. Cuts that fall between keyframes stay frame-exact through edit lists in the output file. QuickTime, Safari, Chrome and VLC honor them. Some old players and a few upload pipelines do not; for those, export with `--codec h264`.
+
+Re-encode. In every other case, or when `--codec` is `h264`, `hevc` or `prores`, the export goes through `AVAssetExportSession` with the VideoToolbox hardware encoder. Clips with a different size are scaled to fit the project size, with black bars where the shapes differ.
+
+`--codec auto` chooses copy when it can and H.264 otherwise. `--quality` picks the preset: `high` is the highest quality preset for the codec, `medium` and `small` step down.
+
+## Speed targets
+
+These are acceptance tests. Measure on an M1 MacBook Air with 1080p H.264 and 4K HEVC phone footage. A change that misses one is a bug.
+
+| Operation | Target |
+|---|---|
+| CLI command that touches no media, like `status` or `timeline` | under 15 ms end to end |
+| Edit on a 1,000-clip timeline, journal fsync included | under 10 ms |
+| Import of a one-hour file, until it can be edited | under 300 ms |
+| `frame`, not cached | under 60 ms |
+| `frame`, cached | under 10 ms |
+| `sheet` with 12 tiles from one source | under 400 ms |
+| Filmstrip and peaks for one hour of footage | under 30 s, in the background |
+| Copy export | disk speed |
+| H.264 export at 1080p | at least 8x real time |
+| App timeline redraw | under 4 ms |
+| Engine memory with one hour of footage open | under 150 MB |

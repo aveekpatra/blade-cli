@@ -1,0 +1,15 @@
+[package]
+name = "scrub-media"
+description = "Media access for Scrub: probing, frames, filmstrips, waveform peaks, export."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+scrub-core.workspace = true
+thiserror.workspace = true
+
+# M1 adds the AVFoundation backend on macOS through the objc2 crates:
+# objc2, objc2-foundation, objc2-av-foundation, objc2-core-media,
+# objc2-core-graphics, objc2-image-io, block2.

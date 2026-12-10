@@ -1,0 +1,28 @@
+# Scrub spec
+
+Scrub is a local video cutter for macOS that a person and an agent use together. The person watches, scrubs and leaves comments in a native app. The agent reads the comments and the frames through a CLI and makes the cuts. Both see the same timeline, live.
+
+These files say what Scrub does and how. Code follows the spec. When the two disagree, fix one of them in the same change.
+
+Read them in this order:
+
+1. [Overview](01-overview.md). What Scrub is for and what it will not do.
+2. [Architecture](02-architecture.md). The three programs and how they talk.
+3. [Model](03-model.md). Projects, sources, clips, markers, time.
+4. [Editing](04-editing.md). Exactly what each edit does to the timeline.
+5. [CLI](05-cli.md). Every command and its options.
+6. [Storage and recovery](06-storage.md). Files on disk, and what happens after a crash.
+7. [Media and performance](07-media.md). Decoding, frames, export, speed targets.
+8. [Protocol](08-protocol.md). Socket messages between the CLI, the app and the engine.
+9. [App](09-app.md). Layout, look, keys.
+10. [Agent skill](10-skill.md). How Claude learns to use Scrub.
+11. [Roadmap](11-roadmap.md). What ships when.
+
+## Rules that shape everything
+
+- A project has one timeline with one track and no gaps. Clips sit end to end.
+- Time is a whole number of frames at the project frame rate.
+- The engine is the only writer. The app and the CLI send requests and draw what comes back.
+- Every change goes to an append-only journal on disk before the engine answers. A crash loses nothing that was confirmed.
+- Frames for the agent are image files on disk. The CLI prints paths, never pixels.
+- Anything the CLI prints can be pasted back in as an argument.

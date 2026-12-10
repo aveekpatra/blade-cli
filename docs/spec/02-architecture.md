@@ -1,0 +1,81 @@
+# Architecture
+
+## Three programs
+
+```
++-------------------+          +-------------------+
+|    Scrub.app      |          |   scrub (CLI)     |
+|  SwiftUI, AVKit   |          |  agent's shell    |
++---------+---------+          +---------+---------+
+          |     JSON lines over a Unix socket    |
+          +------------------+-------------------+
+                             |
+                   +---------+---------+
+                   |    scrub serve    |
+                   |   engine, Rust    |
+                   +---------+---------+
+                             |
+          projects, cache, source media files
+```
+
+The engine, `scrub serve`, is a background process. It loads projects, applies edits, writes the journal, probes media, renders frames and runs exports. It is the only process that writes to a project.
+
+The CLI, `scrub <command>`, is the same binary. It connects to the engine, sends one request, prints the answer and exits. If no engine is running, it starts one.
+
+The app shows projects and sends the person's edits to the engine. It plays video itself with AVFoundation, because playback has to happen in the process that owns the window.
+
+## Why a separate engine
+
+- The agent can work with no window open.
+- If the app crashes, the agent keeps working. If the engine crashes, the next request starts a new one and it replays the journal.
+- All editing logic lives in one Rust codebase. The app has none, so a later Windows or Linux UI only has to speak the protocol.
+- There is no FFI between Swift and Rust. The app talks JSON over a socket, which can be debugged with `nc -U`.
+
+## Why these tools
+
+- Rust for the engine and CLI. The CLI starts on every agent call, so startup has to take a few milliseconds. Rust gives that, plus no garbage collector pauses and one binary.
+- SwiftUI and AppKit for the app, in the flat dark style of LexyOS. Electron would cost hundreds of megabytes of RAM and still play video worse than AVPlayer. The Rust UI toolkits (gpui, egui, iced) cannot yet match native text, window materials and AVPlayerLayer on macOS.
+- AVFoundation and VideoToolbox for all media work, called from Rust through the objc2 crates. They use the hardware decoders and encoders on Apple Silicon, and Scrub does not need to bundle ffmpeg. The media code sits behind one Rust trait, so an ffmpeg backend for other systems can be added without touching the rest.
+
+## Repository
+
+| Path | What |
+|---|---|
+| `crates/scrub-core` | Model, time, edits, journal, protocol types. No media and no platform code. Most tests live here. |
+| `crates/scrub-media` | The `MediaBackend` trait and the AVFoundation backend. |
+| `crates/scrub` | The `scrub` binary: CLI and engine. |
+| `app/` | The macOS app, an XcodeGen project. |
+| `skill/` | The SKILL.md installed for Claude, and the guide that `scrub skill` prints. |
+| `docs/spec/` | This spec. |
+
+## Inside the engine
+
+- One thread accepts connections. Each connection gets a thread that reads requests and writes responses.
+- Each open project has one owner thread. Requests for a project reach it through a channel, so edits apply one at a time in arrival order and project state needs no locks.
+- Media work runs on a worker pool sized to the number of cores: frames, sheets, filmstrips, waveform peaks. Exports run one at a time on their own thread.
+- Reads like `timeline`, `markers` and `status` are answered by the owner thread from memory.
+
+## Where things live
+
+| What | Path |
+|---|---|
+| Engine socket | `~/Library/Application Support/Scrub/engine.sock` |
+| Engine lock | `~/Library/Application Support/Scrub/engine.lock` |
+| Settings | `~/Library/Application Support/Scrub/settings.json` |
+| Projects | `~/Movies/Scrub/<name>.scrub/` |
+| Cache | `~/Library/Caches/Scrub/` |
+| Logs | `~/Library/Logs/Scrub/engine.log` |
+| CLI binary | `Scrub.app/Contents/Helpers/scrub`, linked from `~/.local/bin/scrub` |
+| Agent skill | `~/.claude/skills/scrub/SKILL.md` |
+
+The CLI sits in `Contents/Helpers` because `Contents/MacOS/Scrub` and `Contents/MacOS/scrub` are the same file on a case-insensitive disk.
+
+## Engine lifetime
+
+- The CLI or the app starts the engine when it cannot connect. The engine takes an exclusive lock on `engine.lock` before it binds the socket, so two engines never run at once. A stale socket file is removed after the lock is taken.
+- The engine quits 30 minutes after the last client disconnects, unless an export is running. Projects are always saved, so quitting costs nothing.
+- When the CLI finds an engine from an older build, it asks it to quit and starts its own. See the hello message in the [protocol](08-protocol.md).
+
+## No sandbox
+
+The app and the engine read video from wherever the person points them, and they talk over a socket in Application Support. The App Sandbox blocks both. Scrub ships outside the App Store, signed, with the hardened runtime on.

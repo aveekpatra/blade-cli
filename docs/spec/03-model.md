@@ -1,0 +1,117 @@
+# Model
+
+## Project
+
+A project is a folder named `<name>.scrub`. It holds one timeline, the list of source files the project uses, and the markers. Media files are never copied into it.
+
+| Field | Meaning |
+|---|---|
+| `name` | Shown in the app, and used with `-p` in the CLI. |
+| `fps` | Frame rate as a fraction, like `30000/1001`. Fixed when the project is created. |
+| `size` | Output width and height. Defaults to the first video's size. Can be changed. |
+| `rev` | Revision. Goes up by one on every change. |
+| `sources` | Imported files. |
+| `timeline` | Clips in play order. |
+| `markers` | Points and ranges with comments. |
+
+The frame rate comes from the first video imported. Scrub rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `scrub new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
+
+## Time
+
+Every position and length in Scrub is a whole number of frames at the project rate. Frame 0 is the first frame of the timeline. Nothing in the model holds a fraction of a frame.
+
+A source with a different rate, or a variable rate, is read at the project rate. Source frame k is whatever the file shows at k / fps seconds after its first video frame. Other editors conform footage the same way. A 60 fps clip in a 30 fps project uses every other frame.
+
+Scrub prints times as clock time with milliseconds, `1:02.563` or `1:02:03.250`, and frames as `f1875`. Printed milliseconds are rounded up, so pasting a printed time back in always lands on the same frame.
+
+### Time syntax
+
+Every command that takes a time accepts these forms:
+
+| Form | Examples | Meaning |
+|---|---|---|
+| seconds | `12`, `12.5` | seconds from the start |
+| clock | `1:02.5`, `1:02:03` | minutes:seconds, or hours:minutes:seconds |
+| frame | `f1875` | frame 1875 |
+| marker | `m3`, `m3.end` | where marker 3 starts, or one frame past where it ends |
+| clip | `c4`, `c4.end` | where clip 4 starts, or one frame past where it ends |
+| edge | `start`, `end` | frame 0, or one frame past the last frame |
+| offset | `m3-10f`, `c4.end+0.5s`, `1:02+3f` | any form above, plus or minus frames (`f`) or seconds (`s`) |
+
+A time that falls inside a frame means that frame. A time past `end`, or before 0 after an offset, is an error.
+
+SMPTE timecode with a frame field (`00:01:02:12`) is not accepted. At 29.97 fps it drifts from clock time, and mixing the two is a trap.
+
+### Ranges
+
+A range is `<time>..<time>`. It is half open, like a slice in code. It includes the frame at the first time and stops before the frame at the second. `f100..f120` is 20 frames.
+
+A marker id is also a range, from where the marker starts to where it ends. A clip id is the whole clip. So `scrub delete c4` and `scrub sheet m2` both work.
+
+## Ids
+
+| Kind | Form | Example |
+|---|---|---|
+| Source | `s` and a number | `s2` |
+| Clip | `c` and a number | `c14` |
+| Marker | `m` and a number | `m3` |
+| Job | `j` and a number | `j7` |
+
+Ids are never reused within a project. A clip keeps its id when it is trimmed or moved. When a clip is split, the left part keeps the id and the right part gets a new one.
+
+## Source
+
+A source is one imported media file.
+
+| Field | Meaning |
+|---|---|
+| `id`, `name` | `s2`, and the file name without its folder |
+| `path` | Absolute path |
+| `fingerprint` | File size, modification time, and a 64-bit hash of the first and last MiB. Used to notice moved or changed files. |
+| `frames` | Length in project frames |
+| `video` | Codec, width, height, native rate, rotation, and whether the rate varies. Absent for audio-only files. |
+| `audio` | Codec, sample rate, channels. Absent for files with no sound. |
+| `status` | `ok`, `offline` when the file is missing, `changed` when the fingerprint differs |
+
+A source can be in a project without being on the timeline.
+
+## Clip
+
+A clip is a piece of one source placed on the timeline.
+
+| Field | Meaning |
+|---|---|
+| `id` | `c14` |
+| `source` | `s2` |
+| `in` | First source frame used |
+| `out` | One past the last source frame used |
+| `muted` | `true` if its audio is silenced |
+
+A clip's length is `out - in`. Its place on the timeline is the sum of the lengths of the clips before it. Positions are never stored, so they cannot drift out of step.
+
+## Marker
+
+A marker is a comment pinned to a frame, or to a stretch of frames.
+
+| Field | Meaning |
+|---|---|
+| `id` | `m3` |
+| `at` | Source and source frame of the first frame it covers |
+| `last` | For a range, source and source frame of the last frame it covers. Absent for a point. |
+| `text` | The comment |
+| `by` | `you` for the person, `agent` for the agent |
+| `status` | `open` or `done` |
+| `thread` | Replies, each with `by`, `text` and a timestamp |
+| `rev` | Project revision when the marker was made |
+
+Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Scrub looks for the clip that contains its source frame.
+
+- If the frame is on the timeline once, that is where the marker is.
+- If the footage appears more than once because it was copied, the first place is used and the others are listed.
+- If the frame was deleted, the marker is off the timeline. It keeps its text and thread and remembers where it was last seen. This is how a "cut this" marker looks after the cut.
+
+A range marker runs from where `at` is to where `last` is, including the last frame. If only one end is still on the timeline, the marker shows as a point at that end and is flagged `partly cut`.
+
+## Revisions
+
+`rev` goes up by one on every change: edits, imports, marker changes, undo, redo. Each change is one line in the journal. Clients pass the rev they last saw with `--if-rev` to make sure nobody changed the project in between. See [Editing](04-editing.md).

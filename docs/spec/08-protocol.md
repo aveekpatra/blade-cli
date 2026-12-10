@@ -1,0 +1,73 @@
+# Protocol
+
+The engine listens on a Unix socket at `~/Library/Application Support/Scrub/engine.sock`. Messages are JSON objects, one per line, in UTF-8. One connection can carry many requests. Each response carries its request's id, and responses can arrive out of order when a request waits on media.
+
+## Hello
+
+The first message on every connection:
+
+```
+-> {"hello": {"client": "cli", "version": "0.1.0", "protocol": 1}}
+<- {"hello": {"engine": "0.1.0", "protocol": 1, "pid": 4120}}
+```
+
+If the protocol numbers differ, the engine closes the connection. If the client's version is newer than the engine's, the client sends `{"id": 0, "cmd": "quit"}` and starts its own engine. The engine finishes any running export before it quits.
+
+## Request
+
+```json
+{"id": 7, "cmd": "delete", "project": "trip", "by": "agent", "op_id": "9f2c41d7", "if_rev": 14, "dry_run": false,
+ "args": {"ranges": ["0:10..0:12", "m1"]}}
+```
+
+- `cmd` is the CLI command name. `args` holds the CLI arguments by name. Times stay strings; the engine resolves them against the project.
+- `project` can be left out when one project is open.
+- `by` is `agent` from the CLI and `you` from the app.
+- `op_id`, `if_rev` and `dry_run` apply to edits only.
+
+## Response
+
+```json
+{"id": 7, "ok": true, "result": {"rev": 15, "summary": "delete 2 ranges, -4.200s (126 frames)", "length": 5916}}
+```
+
+```json
+{"id": 7, "ok": false, "error": {"code": "rev_conflict", "message": "project is at rev 16, not 14", "hint": "run: scrub log --since 14"}}
+```
+
+## Events
+
+After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events for that project until it disconnects. `"project": "*"` subscribes to all projects, which the app uses to learn about projects the agent opens.
+
+| Event | Sent when | Carries |
+|---|---|---|
+| `state` | after every change | the whole project |
+| `opened`, `closed` | a project opens or closes | project name and path |
+| `job` | export or analysis progress | job id, kind, progress from 0 to 1, status |
+| `cache` | a filmstrip or peaks file is ready | source id, kind, path |
+| `show` | the agent ran `show` | time and the selected id |
+| `play` | the agent ran `play` | range |
+| `say` | the agent ran `say` | text |
+| `handoff` | the person pressed Hand to agent | their message, if any |
+| `recovered` | opening found a torn journal line | what was dropped |
+
+Sending the whole project on every change keeps the app simple. A project with 500 clips and 100 markers is about 80 KB of JSON, which takes well under a millisecond to send over a local socket.
+
+## Error codes
+
+| Code | Exit code | Meaning |
+|---|---|---|
+| `bad_args` | 2 | Missing or wrong arguments |
+| `bad_time` | 2 | A time or range did not parse. The message shows the syntax. |
+| `out_of_range` | 2 | A time is past the end, or a trim goes past the source |
+| `ambiguous_project` | 2 | Several projects are open. Pass `-p`. |
+| `not_found` | 4 | No such project, source, clip, marker or job |
+| `no_project` | 4 | No project is open |
+| `rev_conflict` | 3 | `if_rev` did not match |
+| `project_locked` | 1 | Another process holds the project |
+| `read_only` | 1 | The project opened read-only after damage |
+| `source_offline` | 1 | The source file is missing |
+| `media_error` | 1 | AVFoundation refused. The message includes its text. |
+| `busy` | 1 | An export is already running |
+| `timeout` | 6 | `wait` timed out |
+| `not_implemented` | 1 | The command exists in the spec but not yet in the code |
