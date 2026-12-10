@@ -83,6 +83,16 @@ The person and the agent share one undo history. Cmd-Z in the app can undo the a
 
 Op names and fields match the CLI commands and their options.
 
+## One editor at a time
+
+While an agent works, it holds the timeline, the way an agent in ego-browser holds the page. The person's edits would shift the times the agent is working with, so they wait.
+
+- Any agent command that reads or edits the project takes the hold, or renews it, for 60 seconds. `blade lock --for 10m` holds it longer, through a long think. `blade unlock` gives it back when a round of work is done. Several agents can hold it together; the hold only keeps the person out of their way.
+- While an agent holds it, the person can watch, play, scrub, select and leave notes, but timeline edits answer `locked`. The app frames the window in blue, says who is working and on what, and offers Take Over (Cmd-.).
+- Taking over gives the hold to the person for 2 minutes after their last edit. Agents can still read, but their edits answer `taken_over` until the person hands back (Cmd-Return) or the hold lapses. An agent that gets `taken_over` stops and asks the person.
+- The hold lives in the engine's memory. A restart frees it. Notes, exports and `status` are never held up.
+- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
+
 ## Safety options
 
 Every edit command takes:

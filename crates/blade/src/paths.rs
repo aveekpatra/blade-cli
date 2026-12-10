@@ -52,3 +52,25 @@ pub fn built() -> u64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs())
 }
+
+/// Where Blade.app is: the bundle this binary sits in, /Applications,
+/// ~/Applications, or the dev build next to the cargo target folder.
+pub fn app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let mut candidates = Vec::new();
+    // Blade.app/Contents/Helpers/blade
+    if let Some(bundle) = exe.ancestors().nth(3)
+        && bundle.extension().is_some_and(|e| e == "app")
+    {
+        candidates.push(bundle.to_path_buf());
+    }
+    candidates.push(PathBuf::from("/Applications/Blade.app"));
+    candidates.push(home().join("Applications/Blade.app"));
+    // target/release/blade -> build/Build/Products/Debug/Blade.app
+    if let Some(root) = exe.ancestors().nth(3) {
+        candidates.push(root.join("build/Build/Products/Debug/Blade.app"));
+    }
+    candidates.into_iter().find(|path| path.exists())
+}

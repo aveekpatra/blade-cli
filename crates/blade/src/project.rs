@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use blade_core::edit::{Change, Editor, Op};
 use blade_core::journal::{Entry, Journal};
+use blade_core::lock::{Gate, Holder};
 use blade_core::model::{Author, Fingerprint, Project, Size};
 use blade_core::{Error, Fps, Result};
 use serde_json::Value;
@@ -35,6 +36,8 @@ pub struct OpenProject {
     pub read_only: bool,
     /// What opening had to drop after a crash, for the app to show.
     pub recovered: Option<String>,
+    /// Who may edit the timeline now. Not saved: a restart frees it.
+    pub gate: Gate,
     journal: Journal,
     /// Results of past requests by op_id, so a resent request is not applied twice.
     done: HashMap<String, Value>,
@@ -147,9 +150,29 @@ impl OpenProject {
             recovered,
             journal,
             done,
+            gate: Gate::default(),
             since_snapshot: 0,
             lock,
         })
+    }
+
+    /// The lock as the app and `status` see it, or null when free.
+    pub fn lock_json(&self) -> Value {
+        let now = now_ms();
+        match self.gate.current(now) {
+            None => Value::Null,
+            Some(lock) => {
+                let mut value = serde_json::json!({
+                    "holder": match lock.holder { Holder::Agent(_) => "agent", Holder::Person => "person" },
+                    "doing": lock.doing,
+                    "expires_in": (lock.until - now) as f64 / 1000.0,
+                });
+                if let Holder::Agent(name) = &lock.holder {
+                    value["agent"] = serde_json::json!(name);
+                }
+                value
+            }
+        }
     }
 
     /// The earlier result of a request with this op_id, if it was applied.

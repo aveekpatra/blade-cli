@@ -8,6 +8,7 @@ mod media_ops;
 mod motion;
 mod output;
 mod paths;
+mod see;
 mod project;
 mod render;
 mod skill;
@@ -63,8 +64,74 @@ fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
     }
 
     cli.command.absolutize();
-    let response = client::send(&cli)?;
+    let mut response = client::send(&cli)?;
+    if matches!(cli.command, Command::App { .. }) && response.ok {
+        // A running app that has not reconnected yet, after the engine was
+        // replaced, gets a moment to come back before the CLI gives up on it.
+        for _ in 0..15 {
+            let connected = response.result.as_ref().and_then(|r| r["connected"].as_bool());
+            if connected == Some(true) || !app_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            response = client::send(&cli)?;
+        }
+        return app(&response);
+    }
     Ok(output::print(cli.json, &response))
+}
+
+/// After the engine told a running app what to do: launches or activates
+/// the app with Launch Services, which may bring an app forward on behalf
+/// of the person, where the app itself may not.
+fn app(response: &blade_core::protocol::Response) -> anyhow::Result<ExitCode> {
+    let result = response.result.clone().unwrap_or_default();
+    let connected = result["connected"].as_bool().unwrap_or(false);
+    let text = match result["action"].as_str().unwrap_or("front") {
+        "quit" if connected => "Blade quit. The engine and the project stay open.",
+        "quit" => "Blade was not running.",
+        "background" if connected => "Blade is hidden and keeps up in the background.",
+        "background" => {
+            launch(&["-g", "-j"])?;
+            "Blade started hidden. Click its Dock icon to see it."
+        }
+        _ => {
+            launch(&[])?;
+            "Blade is in front."
+        }
+    };
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Whether a Blade.app process is running.
+fn app_running() -> bool {
+    std::process::Command::new("pgrep")
+        .args(["-x", "Blade"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// `open` the app by bundle id, or from where a build of it sits.
+fn launch(flags: &[&str]) -> anyhow::Result<()> {
+    let by_id = std::process::Command::new("open")
+        .args(flags)
+        .args(["-b", "com.aveekpatra.blade"])
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if by_id.success() {
+        return Ok(());
+    }
+    let bundle = paths::app_bundle().ok_or_else(|| {
+        anyhow::anyhow!("Blade.app is not installed. Build it with `make app` or put it in /Applications")
+    })?;
+    let status = std::process::Command::new("open")
+        .args(flags)
+        .arg(&bundle)
+        .status()?;
+    anyhow::ensure!(status.success(), "could not open {}", bundle.display());
+    Ok(())
 }
 
 /// One line per check. Fails if any check fails.
@@ -116,13 +183,11 @@ fn doctor() -> ExitCode {
         ),
     }
 
-    let app = std::path::Path::new("/Applications/Blade.app").exists();
     report(
         true,
-        if app {
-            "Blade.app in /Applications".into()
-        } else {
-            "Blade.app not installed (optional)".into()
+        match paths::app_bundle() {
+            Some(bundle) => format!("Blade.app at {}", bundle.display()),
+            None => "Blade.app not found (optional)".into(),
         },
     );
 

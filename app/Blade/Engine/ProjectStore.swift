@@ -27,11 +27,37 @@ final class ProjectStore {
     var showKeys = false
     var hoverFrame: Int?
     var hoverNote: String?
+    /// The pointer is over the notes lane, where a click adds a note.
+    var hoverInNotes = false
     /// 1 fits the whole project in the strip.
     var zoom: Double = 1
     var activity: Activity?
+    /// Engine jobs for this project: running ones, and finished ones for a
+    /// few seconds. Oldest first.
+    var jobs: [Job] = []
     var cutFlash: CutFlash?
+    /// Who holds the timeline. While an agent does, the person can watch,
+    /// play and leave notes, but not edit.
+    var lock: Lock?
+    /// "claude is working. Take over to edit", after a blocked edit.
+    var lockHint: String?
+    @ObservationIgnored private var lockHintID = UUID()
+    /// When the person last took over or handed back from this window, so
+    /// the engine's answer to it does not animate.
+    @ObservationIgnored private var localLockChange = Date.distantPast
     @ObservationIgnored private(set) var playback: Playback?
+
+    struct Lock: Equatable {
+        enum Holder { case agent, person }
+        var holder: Holder
+        var agent: String
+        var doing: String
+        var until: Date
+        var id = UUID()
+    }
+
+    var agentHolds: Bool { lock?.holder == .agent }
+    var personHolds: Bool { lock?.holder == .person }
 
     enum Composer: Equatable {
         case note
@@ -47,6 +73,41 @@ final class ProjectStore {
         var waiting = false
         var id = UUID()
     }
+
+    struct Job: Equatable {
+        var id: String
+        var kind: String
+        var progress: Double
+        var status: String
+        var detail: String
+        var token = UUID()
+
+        var isRunning: Bool { status == "running" }
+
+        /// What the title bar says: "Exporting" while it runs, "Exported" after.
+        var label: String {
+            let (running, done) = Job.words[kind] ?? (kind.capitalized, "\(kind.capitalized) done")
+            switch status {
+            case "running": return running
+            case "done": return done
+            case "cancelled": return "\(running) cancelled"
+            default: return detail.isEmpty ? "\(running) failed" : detail
+            }
+        }
+
+        private static let words: [String: (String, String)] = [
+            "export": ("Exporting", "Exported"),
+            "filmstrip": ("Making thumbnails", "Thumbnails ready"),
+            "motion": ("Measuring motion", "Motion measured"),
+            "text": ("Reading screen text", "Screen text read"),
+            "transcript": ("Transcribing", "Transcribed"),
+        ]
+    }
+
+    /// The job the title bar shows: the newest running one, else the newest
+    /// finished one.
+    var shownJob: Job? { jobs.last(where: \.isRunning) ?? jobs.last }
+    var runningJobs: Int { jobs.filter(\.isRunning).count }
 
     struct CutFlash {
         var frames: [Int]
@@ -111,13 +172,24 @@ final class ProjectStore {
         }
     }
 
-    func jobChanged(kind: String, progress: Double, status: String, detail: String) {
-        guard kind == "export" else { return }
-        switch status {
-        case "running": activity = Activity(who: nil, text: "Exporting \(Int(progress * 100))%", tone: .info)
-        case "done": show(Activity(who: nil, text: detail.isEmpty ? "Exported" : detail, tone: .info))
-        case "cancelled": show(Activity(who: nil, text: "Export cancelled", tone: .info))
-        default: show(Activity(who: nil, text: "Export failed: \(detail)", tone: .error))
+    /// Progress changes are set without animation; only a finished job fades.
+    func jobChanged(id: String, kind: String, progress: Double, status: String, detail: String) {
+        var job = Job(id: id, kind: kind, progress: progress, status: status, detail: detail)
+        if let i = jobs.firstIndex(where: { $0.id == id }) {
+            job.token = jobs[i].token
+            jobs[i] = job
+        } else {
+            jobs.append(job)
+        }
+        guard !job.isRunning else { return }
+        let token = UUID()
+        if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].token = token }
+        let linger: Double = status == "failed" ? 8 : 4
+        Task {
+            try? await Task.sleep(for: .seconds(linger))
+            if self.jobs.first(where: { $0.id == id })?.token == token {
+                withAnimation(.easeOut(duration: 0.2)) { self.jobs.removeAll { $0.id == id } }
+            }
         }
     }
 
@@ -135,6 +207,87 @@ final class ProjectStore {
         }
         let before = Set(cuts(old).map(\.key))
         return cuts(next).filter { !before.contains($0.key) }.map(\.at)
+    }
+
+    // MARK: The lock
+
+    /// A lock from the engine, or nil. The engine says nothing when a lock
+    /// lapses, so a timer clears it at `expires_in`. The agent frame fades
+    /// in and out, except right after the person's own Take Over or Hand Back.
+    func setLock(_ info: LockInfo?) {
+        let next = info.map { info in
+            Lock(holder: info.holder == "person" ? .person : .agent,
+                 agent: info.agent ?? "agent",
+                 doing: info.doing ?? "",
+                 until: Date().addingTimeInterval(info.expiresIn ?? 60))
+        }
+        let animate = Date().timeIntervalSince(localLockChange) > 1
+            && (lock?.holder == .agent) != (next?.holder == .agent)
+        var transaction = Transaction(animation: animate ? .easeOut(duration: 0.2) : nil)
+        transaction.disablesAnimations = !animate
+        withTransaction(transaction) { lock = next }
+        guard let next else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(max(next.until.timeIntervalSinceNow, 0)))
+            if self.lock?.id == next.id {
+                withAnimation(.easeOut(duration: 0.2)) { self.lock = nil }
+            }
+        }
+    }
+
+    /// Cmd-Period or the Take Over button: the person gets the timeline now,
+    /// and the agent's next edit is refused until they hand it back.
+    func takeOver() {
+        guard agentHolds else { return }
+        localLockChange = Date()
+        lock = Lock(holder: .person, agent: lock?.agent ?? "agent", doing: "", until: Date().addingTimeInterval(60))
+        lockHint = nil
+        sendLock("takeover")
+    }
+
+    /// Cmd-Return or the Hand Back button.
+    func handBack() {
+        guard personHolds else { return }
+        localLockChange = Date()
+        lock = nil
+        sendLock("handback")
+    }
+
+    private func sendLock(_ cmd: String) {
+        guard let name else { return }
+        Task {
+            let result = await EngineClient.shared.send(cmd, project: name)
+            switch result {
+            case .success(let answer):
+                let data = (try? JSONSerialization.data(withJSONObject: ["lock": answer["lock"] ?? NSNull()])) ?? Data()
+                let info = (try? JSONDecoder().decode(LockReply.self, from: data))?.lock
+                setLock(info)
+            case .failure(let failure):
+                show(Activity(who: nil, text: failure.message, tone: .error))
+            }
+        }
+    }
+
+    private struct LockReply: Decodable { var lock: LockInfo? }
+
+    /// True when the person may edit the timeline. Otherwise shows the hint
+    /// at once (it answers a key) and lets it fade after 2 seconds.
+    func mayEdit() -> Bool {
+        guard agentHolds else { return true }
+        showLockHint()
+        return false
+    }
+
+    private func showLockHint() {
+        let id = UUID()
+        lockHintID = id
+        lockHint = "\(lock?.agent ?? "The agent") is working. Take over to edit"
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if self.lockHintID == id {
+                withAnimation(.easeOut(duration: 0.2)) { self.lockHint = nil }
+            }
+        }
     }
 
     // MARK: Moving around
@@ -205,16 +358,25 @@ final class ProjectStore {
         Task {
             let result = await EngineClient.shared.send(cmd, project: name, args: args)
             if case .failure(let failure) = result {
-                show(Activity(who: nil, text: failure.message, tone: .error))
+                if failure.code == "locked" {
+                    showLockHint()
+                } else {
+                    show(Activity(who: nil, text: failure.message, tone: .error))
+                }
             }
         }
     }
 
     /// B
-    func cutAtPlayhead() { send("split", ["times": ["f\(playhead)"]]) }
+    func cutAtPlayhead() {
+        guard mayEdit() else { return }
+        send("split", ["times": ["f\(playhead)"]])
+    }
 
-    /// Delete: the selection, else the selected clip.
+    /// Delete: the selection, else the selected clip. Kept as it was while
+    /// an agent holds the timeline.
     func removeSelection() {
+        guard selection != nil || selectedClip != nil, mayEdit() else { return }
         if let selection {
             send("delete", ["ranges": ["f\(selection.lowerBound)..f\(selection.upperBound)"]])
             inPoint = nil
@@ -225,13 +387,13 @@ final class ProjectStore {
         }
     }
 
-    func undo() { send("undo") }
-    func redo() { send("redo") }
+    func undo() { if mayEdit() { send("undo") } }
+    func redo() { if mayEdit() { send("redo") } }
 
     func addFiles(_ urls: [URL]) {
         if mode == .empty || name == nil {
             AppModel.shared.open(urls)
-        } else {
+        } else if mayEdit() {
             send("add", ["files": urls.map(\.path)])
         }
     }
@@ -299,12 +461,12 @@ final class ProjectStore {
 
     // MARK: Title bar
 
-    /// Shown for 6 seconds. A waiting agent stays.
-    func show(_ activity: Activity) {
+    /// Shown for `seconds`, 6 unless asked. A waiting agent stays.
+    func show(_ activity: Activity, for seconds: Double = 6) {
         self.activity = activity
         guard !activity.waiting else { return }
         Task {
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(seconds))
             if self.activity?.id == activity.id {
                 withAnimation(.easeOut(duration: 0.2)) { self.activity = nil }
             }
@@ -332,6 +494,33 @@ final class ProjectStore {
         case "keys": showKeys = true
         case "select": inPoint = 3100; outPoint = 3400; playhead = 3400
         case "waiting": show(Activity(who: "claude", text: "is waiting", waiting: true))
+        case "busy":
+            show(Activity(who: "claude", text: "looking at 0:09.000..0:20.500"), for: 60)
+            jobs = [Job(id: "j3", kind: "export", progress: 0.42, status: "running", detail: ""),
+                    Job(id: "j4", kind: "text", progress: 0.7, status: "running", detail: "")]
+        case "done":
+            activity = nil
+            jobs = [Job(id: "j3", kind: "export", progress: 1, status: "done", detail: "")]
+        case "hover":
+            hoverFrame = 2100
+            hoverInNotes = true
+        case "hoverclips":
+            hoverFrame = 2600
+        case "nonotes":
+            project.markers = []
+        case "playing":
+            rate = 1
+        case "locked", "lockhint":
+            activity = nil
+            lock = Lock(holder: .agent, agent: "claude", doing: "searching for \"outlook\"",
+                        until: Date().addingTimeInterval(600))
+            jobs = [Job(id: "j4", kind: "text", progress: 0.35, status: "running", detail: "")]
+            if ProcessInfo.processInfo.environment["BLADE_STATE"] == "lockhint" {
+                lockHint = "claude is working. Take over to edit"
+            }
+        case "taken":
+            activity = nil
+            lock = Lock(holder: .person, agent: "claude", doing: "", until: Date().addingTimeInterval(600))
         default: break
         }
     }

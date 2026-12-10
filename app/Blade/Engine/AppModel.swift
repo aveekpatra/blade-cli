@@ -9,6 +9,9 @@ final class AppModel {
     static let shared = AppModel()
 
     private(set) var windows: [ProjectWindow] = []
+    /// The last state of every project the engine has sent, so `blade app`
+    /// can bring back a window that was closed.
+    private var lastStates: [String: ProjectState] = [:]
 
     /// The store of the key window, for menu commands.
     var active: ProjectStore? {
@@ -44,27 +47,68 @@ final class AppModel {
     }
 
     func handle(eventData: Data) {
-        guard let event = try? JSONDecoder().decode(EngineEvent.self, from: eventData), let name = event.project else { return }
+        guard let event = try? JSONDecoder().decode(EngineEvent.self, from: eventData) else { return }
+        if event.event == "app" {
+            handleApp(action: event.action ?? "", project: event.project)
+            return
+        }
+        guard let name = event.project else { return }
         let existing = windows.first { $0.store.name == name }
         switch event.event {
         case "state":
             guard let state = event.state else { return }
+            lastStates[name] = state
+            let lock = state.lock ?? event.lock
             if let existing {
                 existing.store.apply(state)
-                existing.window.title = state.name
+                existing.store.setLock(lock)
+                existing.updateTitle()
             } else {
                 // An empty window gives way to the first real project.
                 let empty = windows.first { $0.store.mode == .empty }
-                show(ProjectStore(mode: .live(name), project: state))
+                let store = ProjectStore(mode: .live(name), project: state)
+                store.setLock(lock)
+                show(store)
                 empty?.window.close()
             }
+        case "lock":
+            existing?.store.setLock(event.lock)
         case "closed":
             existing?.window.close()
         case "job":
-            existing?.store.jobChanged(kind: event.kind ?? "", progress: event.progress ?? 0,
-                                       status: event.status ?? "", detail: event.detail ?? "")
+            existing?.store.jobChanged(id: event.job ?? event.kind ?? "", kind: event.kind ?? "",
+                                       progress: event.progress ?? 0, status: event.status ?? "",
+                                       detail: event.detail ?? "")
+        case "activity":
+            guard let text = event.text else { return }
+            existing?.store.show(.init(who: event.agent ?? "agent", text: text), for: 3)
         case "recovered":
             existing?.store.show(.init(who: nil, text: "Recovered after a crash", tone: .info))
+        default:
+            break
+        }
+    }
+
+    /// `blade app`: the agent asks for the window to come forward, or for the
+    /// app to get out of the way while it keeps working.
+    private func handleApp(action: String, project: String?) {
+        switch action {
+        case "front":
+            NSApp.unhide(nil)
+            let wanted = project.flatMap { name in windows.first { $0.store.name == name } }
+            if let window = wanted ?? (project == nil ? windows.first : nil) {
+                window.show()
+            } else if let name = project ?? lastStates.keys.sorted().first, let state = lastStates[name] {
+                show(ProjectStore(mode: .live(name), project: state))
+            } else if let window = windows.first {
+                window.show()
+            } else {
+                show(ProjectStore(mode: .empty, project: .empty))
+            }
+        case "background":
+            NSApp.hide(nil)
+        case "quit":
+            NSApp.terminate(nil)
         default:
             break
         }

@@ -36,6 +36,8 @@ pub fn handle(engine: &Arc<Engine>, req: &Request) -> Response {
 
 fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
     let a = Args(&req.args);
+    notice(engine, req, &a);
+    gate(engine, req, &a)?;
     match req.cmd.as_str() {
         "ping" | "quit" => Ok(json!({})),
         "version" => Ok(json!({ "engine": VERSION, "text": format!("engine {VERSION}") })),
@@ -104,6 +106,11 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "sheet" => media_ops::sheet(engine, req, &a),
         "motion" => crate::motion::motion(engine, req, &a),
         "still" => crate::motion::still(engine, req, &a),
+        "text" => crate::see::text(engine, req, &a),
+        "transcript" => crate::see::transcript(engine, req, &a),
+        "find" => crate::see::find(engine, req, &a),
+        "app" => app(engine, req, &a),
+        "takeover" | "handback" | "lock" | "unlock" => hold(engine, req, &a),
         "scenes" => crate::motion::scenes(engine, req, &a),
         "export" => media_ops::export(engine, req, &a),
         "jobs" => jobs(engine),
@@ -280,6 +287,178 @@ fn commit_each(
     engine.emit_state(&p);
     last["text"] = json!(lines.join("\n"));
     Ok(last)
+}
+
+/// Tells the app what an agent is reading, so the person sees it work.
+/// Edits show through their own change events, so only reads count here.
+fn notice(engine: &Arc<Engine>, req: &Request, a: &Args) {
+    if req.by != Author::Agent {
+        return;
+    }
+    let Some(text) = reading(req, a) else {
+        return;
+    };
+    let Ok(shared) = engine.pick(req.project.as_deref()) else {
+        return;
+    };
+    let project = shared.lock().unwrap().name().to_string();
+    engine.emit(
+        &project,
+        json!({ "event": "activity", "project": project, "agent": agent(req), "text": text }),
+    );
+}
+
+/// What an agent is reading, in a few words, or None for other commands.
+fn reading(req: &Request, a: &Args) -> Option<String> {
+    let range = |key: &str| a.str(key).map_or(String::new(), |r| format!(" {r}"));
+    Some(match req.cmd.as_str() {
+        "frame" => format!("looking at {}", a.str("time").unwrap_or("a frame")),
+        "sheet" => format!("looking at {}", a.words("target").join(" ")),
+        "find" => format!("searching for \"{}\"", a.words("words").join(" ")),
+        "text" => format!("reading the screen{}", range("range")),
+        "transcript" => format!("reading the transcript{}", range("range")),
+        "still" => format!("finding still stretches{}", range("range")),
+        "scenes" => format!("finding screen changes{}", range("range")),
+        "motion" => format!("measuring motion{}", range("range")),
+        _ => return None,
+    })
+}
+
+/// What an edit command does, in a word or two, or None if it is not one.
+/// These are the commands the lock keeps from the person or the agent.
+fn editing(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "delete" | "keep" => "cutting",
+        "split" => "splitting",
+        "move" | "copy" => "moving clips",
+        "trim" => "trimming",
+        "mute" | "unmute" => "changing the sound",
+        "undo" | "redo" | "restore" => "undoing",
+        "apply" => "editing",
+        "add" | "insert" => "adding footage",
+        "set" => "changing settings",
+        "relink" => "relinking",
+        _ => return None,
+    })
+}
+
+/// Commands that say nothing about working on the timeline, so they
+/// neither take the lock nor wait for it.
+fn outside_the_lock(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "ping" | "quit" | "version" | "status" | "projects" | "new" | "open" | "close"
+            | "jobs" | "cancel" | "app" | "takeover" | "handback" | "lock" | "unlock"
+    )
+}
+
+/// One editor at a time. An agent's request takes or renews its hold on
+/// the timeline; the person's edits wait while an agent holds it, and an
+/// agent's edits wait while the person has taken over. Notes and looking
+/// are never held up. See blade_core::lock.
+fn gate(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<()> {
+    if outside_the_lock(&req.cmd) {
+        return Ok(());
+    }
+    let Ok(shared) = engine.pick(req.project.as_deref()) else {
+        return Ok(());
+    };
+    let edit = editing(&req.cmd).is_some() && !req.dry_run;
+    let now = crate::project::now_ms();
+    let mut p = shared.lock().unwrap();
+    match req.by {
+        Author::Agent => {
+            let name = agent(req).unwrap_or_else(|| "agent".into());
+            let doing = reading(req, a).or_else(|| editing(&req.cmd).map(String::from));
+            if p.gate.agent(&name, doing.as_deref(), edit, now)? {
+                engine.emit_lock(&p);
+            }
+        }
+        Author::You => p.gate.person(edit, now)?,
+    }
+    Ok(())
+}
+
+/// `takeover` and `handback` from the app, `blade lock` and `blade unlock`
+/// from an agent.
+fn hold(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
+    let shared = engine.pick(req.project.as_deref())?;
+    let now = crate::project::now_ms();
+    let mut p = shared.lock().unwrap();
+    let person = req.by == Author::You;
+    let text = match (req.cmd.as_str(), person) {
+        ("takeover", true) => {
+            p.gate.take_over(now);
+            "you have the timeline".to_string()
+        }
+        ("handback", true) => {
+            p.gate.hand_back();
+            "handed the timeline back".to_string()
+        }
+        ("lock", false) => {
+            let name = agent(req).unwrap_or_else(|| "agent".into());
+            let ms = match a.str("for") {
+                Some(text) => duration_ms(text)?,
+                None => blade_core::lock::AGENT_LEASE_MS,
+            };
+            p.gate.agent_hold(&name, ms, now)?;
+            format!("{name} holds the timeline for {}s, or until `blade unlock`", ms / 1000)
+        }
+        ("unlock", false) => {
+            if p.gate.agent_release(now) {
+                "the timeline is free for the person".to_string()
+            } else if p.gate.current(now).is_some() {
+                "the person has the timeline".to_string()
+            } else {
+                "the timeline was free".to_string()
+            }
+        }
+        (cmd, _) => {
+            return Err(Error::BadArgs(format!(
+                "`{cmd}` is for {}",
+                if person { "agents" } else { "the person, in the app" }
+            )));
+        }
+    };
+    engine.emit_lock(&p);
+    Ok(json!({ "lock": p.lock_json(), "text": text }))
+}
+
+/// `90s`, `10m`, `1h` or plain seconds, in milliseconds.
+fn duration_ms(text: &str) -> Result<i64> {
+    let t = text.trim();
+    let (number, unit) = match t.char_indices().find(|(_, c)| c.is_alphabetic()) {
+        Some((i, _)) => t.split_at(i),
+        None => (t, "s"),
+    };
+    let scale = match unit {
+        "s" => 1_000.0,
+        "m" => 60_000.0,
+        "h" => 3_600_000.0,
+        _ => 0.0,
+    };
+    match number.parse::<f64>() {
+        Ok(value) if value > 0.0 && scale > 0.0 => Ok((value * scale) as i64),
+        _ => Err(Error::BadArgs(format!("`{text}` is not a duration like 90s, 10m or 1h"))),
+    }
+}
+
+/// `blade app`: brings the app forward, sends it to the background or
+/// quits it. The CLI launches the app first when it is not running.
+fn app(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
+    let action = if a.bool("quit") {
+        "quit"
+    } else if a.bool("background") {
+        "background"
+    } else {
+        "front"
+    };
+    let project = engine
+        .pick(req.project.as_deref())
+        .ok()
+        .map(|shared| shared.lock().unwrap().name().to_string());
+    let reached = engine.emit_to_apps(&json!({ "event": "app", "action": action, "project": project }));
+    Ok(json!({ "connected": reached > 0, "action": action, "text": "" }))
 }
 
 fn agent(req: &Request) -> Option<String> {
@@ -603,13 +782,23 @@ fn status(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
             )
         })
         .collect();
-    let text = render::status(
+    let mut text = render::status(
         p.project(),
         &p.path.display().to_string(),
         p.log.last(),
         &jobs,
     );
+    let lock = p.lock_json();
+    if !lock.is_null() {
+        let left = lock["expires_in"].as_f64().unwrap_or(0.0).ceil();
+        let line = match lock["agent"].as_str() {
+            Some(name) => format!("{name} holds the timeline, {left}s left. blade unlock gives it back"),
+            None => format!("the person took over the timeline, {left}s left. Edits wait; reading works"),
+        };
+        text.push_str(&format!("\nlock     {line}"));
+    }
     Ok(json!({
+        "lock": lock,
         "engine": VERSION,
         "project": p.name(),
         "path": p.path.display().to_string(),

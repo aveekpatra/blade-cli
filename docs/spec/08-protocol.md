@@ -36,6 +36,10 @@ If the protocol numbers differ, the engine closes the connection. If the client'
 {"id": 7, "ok": false, "error": {"code": "rev_conflict", "message": "project is at rev 16, not 14", "hint": "run: blade log --since 14"}}
 ```
 
+## Holding the timeline
+
+The app sends `{"cmd": "takeover", "project": "trip", "by": "you"}` when the person takes the timeline from an agent, and `{"cmd": "handback", ...}` when they give it back. Both answer with the new `lock`. See [Editing](04-editing.md#one-editor-at-a-time).
+
 ## Events
 
 After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events for that project until it disconnects. `"project": "*"` subscribes to all projects, which the app uses to learn about projects the agent opens.
@@ -44,7 +48,10 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 |---|---|---|
 | `state` | after every change, and to a new subscriber | the whole project, plus `path`, `filmstrips` by source id, and `last`: who made the last change and what it was |
 | `opened`, `closed` | a project opens or closes | project name and path |
-| `job` | export or analysis progress | job id, kind, progress from 0 to 1, status |
+| `job` | export or analysis progress | job id, kind (`export`, `filmstrip`, `motion`, `text`, `transcript`), progress from 0 to 1, status, detail |
+| `activity` | an agent reads frames, sheets, text or the transcript, or searches | project, agent name, a short text like `looking at 0:09..0:20` |
+| `lock` | an agent takes or renews its hold on the timeline, the person takes over or hands back, or an agent unlocks | `lock`: null, or `holder` (`agent` or `person`), `agent`, `doing`, and `expires_in` seconds. The engine sends nothing when a hold lapses; the app counts down. Every `state` event carries the same `lock`. |
+| `app` | someone ran `blade app` | `action`: `front`, `background` or `quit`, and the project. Only subscribers to `*` get it. |
 | `cache` | a filmstrip or peaks file is ready | source id, kind, path |
 | `show` | the agent ran `show` | time and the selected id |
 | `play` | the agent ran `play` | range |
@@ -65,6 +72,8 @@ Sending the whole project on every change keeps the app simple. A project with 5
 | `not_found` | 4 | No such project, source, clip, marker or job |
 | `no_project` | 4 | No project is open |
 | `rev_conflict` | 3 | `if_rev` did not match |
+| `taken_over` | 3 | The person took over the timeline. Edits wait until they hand it back; reading works. |
+| `locked` | 3 | Only for the app: an agent holds the timeline, so the person's edit waits |
 | `project_locked` | 1 | Another process holds the project |
 | `read_only` | 1 | The project opened read-only after damage |
 | `source_offline` | 1 | The source file is missing |

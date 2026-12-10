@@ -22,7 +22,7 @@ One window per project.
 
 ```
 +------------------------------------------------------------------+
-| o o o  trip                                     claude  cut 2 ranges |
+| o o o  Ego lite.mp4            claude  looking at 0:12  [== 42%] |
 |  +------------------------------------------------------------+  |
 |  |                                                            |  |
 |  |                          picture                           |  |
@@ -37,11 +37,13 @@ One window per project.
 +------------------------------------------------------------------+
 ```
 
-- The title bar holds the project name, drawn by the system after the window buttons. On the right it says what an agent did last, and nothing when no agent is active.
+- The title bar holds the full file name of the first clip's source, like `Ego lite.mp4`, or `Ego lite.mp4 and 2 more`. The project name follows in a dimmer tone only when it differs from the file's name. Long names lose their middle.
+- On the right, the title bar shows what is happening, so work in the background feels alive: what an agent did or is reading last, and a chip for a running job (export, thumbnails, motion, screen text, transcript) with a thin bar and its percent. A finished job shows a check for 4 seconds, a failed one its reason in muted red for 8. Nothing shows when nothing happens.
 - The picture sits on black, letterboxed in its panel.
 - Under it: the playhead time, its frame number in a dimmer tone, and the length of the timeline on the right.
-- The timeline: a strip of clips, a thin lane of notes above it and the waveform below. No ruler. Hovering shows the time under the pointer.
-- No sidebars and no buttons. Every action has a key, and every action is in the menu bar.
+- The timeline: a strip of clips, a thin lane of notes above it and the waveform below. No ruler. Hovering shows the time under the pointer, a ghost note at that time and the hint `Click to add a note (M)`. With no notes yet, the lane says `Notes for the agent: press M or click here`.
+- Over the picture, and whenever playback is paused, a small capsule at the bottom offers back 5 s, play or pause, and forward 5 s for the mouse. It fades in and out with the pointer over 150 ms; playing or pausing with a key shows or hides it at once.
+- No sidebars. Every action has a key, and every action is in the menu bar.
 
 ## Look
 
@@ -94,7 +96,8 @@ Markers are called notes in the app. The person thinks "leave a note here", not 
 | B | Cut at the playhead |
 | Delete | Remove the selection or the selected clip and close the gap |
 | Cmd-Z, Shift-Cmd-Z | Undo, redo |
-| Cmd-Return | Hand the project to the waiting agent |
+| Cmd-. | Take over the timeline from an agent |
+| Cmd-Return | Hand the timeline back, or hand the project to a waiting agent |
 | Cmd-O | Add files |
 | Cmd-E | Export |
 | Cmd-Plus, Cmd-Minus, Shift-Z | Zoom in, out, fit |
@@ -102,13 +105,23 @@ Markers are called notes in the app. The person thinks "leave a note here", not 
 
 Single-letter keys are handled by the window, not by menu shortcuts, so they never fire while the person types a note.
 
-Mouse: click the picture to play or pause. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. Pinch to zoom. Drop files anywhere on the window to add them to the end.
+Mouse: click the picture's play button, or the 5 s buttons beside it. Click the notes lane to leave a note there. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. Pinch to zoom. Drop files anywhere on the window to add them to the end.
 
 ## Agents
 
+While an agent holds the timeline (see [Editing](04-editing.md#one-editor-at-a-time)):
+
+- A 2 pt blue frame with a soft glow surrounds the window's content, like ego-browser's agent frame. It fades in and out over 200 ms because the agent caused it, and never takes clicks.
+- The title bar says `claude is working`, then its latest step in a dimmer tone, and a blue outlined Take Over button. Cmd-. does the same.
+- Play, pause, seek, I and O, notes and export work as always. A timeline edit, a drop or undo changes nothing; a capsule in the time row says `claude is working. Take over to edit` with the Cmd-. keycap for 2 seconds. If the engine answers an edit with `locked`, the app shows the same capsule.
+
+When the person has taken over, the title bar says `You have the timeline` in amber with a Hand Back button. Cmd-Return hands back.
+
+The app is optional. Agents edit the same way with it in front, hidden or closed, and `blade app` moves it between those: in front for the person to watch or review, `--background` to keep it running hidden and up to date, `--quit` to close it. The engine and the project stay open either way.
+
 Several agents can work at once, the way several agents can drive ego-browser. Each CLI call names its agent with `BLADE_AGENT`, or `--as`, and the default name is `agent`. The window only shows what touches the person:
 
-- The right side of the title bar shows the last thing an agent did, like `claude  cut 2 ranges`, in blue, for 6 seconds.
+- The right side of the title bar shows the last thing an agent did or read, like `claude  cut 2 ranges` or `claude  searching for "outlook"`, with the name in blue, for a few seconds.
 - While an agent waits in `blade wait`, the same spot says `claude is waiting`. Cmd-Return opens a card for an optional message, and Return in it hands the project back.
 - `blade say` puts its text in that spot. `blade show` moves the playhead. `blade play` plays a range.
 

@@ -5,6 +5,7 @@ test:
 
 cli:
 	cargo build --release -p blade
+	swiftc -O -parse-as-library helper/blade-see.swift -o target/release/blade-see
 
 app: cli
 	cd app && xcodegen generate

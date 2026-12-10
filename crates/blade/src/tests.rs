@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use blade_core::model::{Audio, Author, Video};
 use blade_core::protocol::{Request, Response};
-use blade_media::{
+use blade_media::{ScreenText, Sentence, TextLine, Word, 
     ExportPlan, Filmstrip, FrameIndex, FrameRequest, MediaBackend, MediaError, Probe, SheetRequest,
 };
 use serde_json::{Value, json};
@@ -65,6 +65,68 @@ impl MediaBackend for FakeMedia {
                 _ => 0.0,
             })
             .collect())
+    }
+    fn read_text(
+        &self,
+        _: &Path,
+        times: &[f64],
+        progress: &dyn Fn(f32) -> bool,
+    ) -> blade_media::Result<Vec<ScreenText>> {
+        progress(1.0);
+        Ok(times
+            .iter()
+            .map(|&t| ScreenText {
+                t,
+                lines: vec![TextLine {
+                    text: match t {
+                        t if t < 4.0 => "Google hasn't verified this app",
+                        t if t < 7.5 => "Mail - Aveek Patra - Outlook",
+                        _ => "Select what Aturno can access",
+                    }
+                    .into(),
+                    x: 0.1,
+                    y: 0.1,
+                    w: 0.5,
+                    h: 0.05,
+                    confidence: 1.0,
+                }],
+            })
+            .collect())
+    }
+    fn transcribe(
+        &self,
+        _: &Path,
+        _: &dyn Fn(f32) -> bool,
+    ) -> blade_media::Result<Vec<Sentence>> {
+        let word = |start: f64, end: f64, text: &str| Word {
+            start,
+            end,
+            text: text.into(),
+        };
+        Ok(vec![
+            Sentence {
+                start: 1.0,
+                end: 2.0,
+                text: "Hello, this is a test.".into(),
+                words: vec![
+                    word(1.0, 1.3, "Hello,"),
+                    word(1.3, 1.5, "this"),
+                    word(1.5, 1.6, "is"),
+                    word(1.6, 1.7, "a"),
+                    word(1.7, 2.0, "test."),
+                ],
+            },
+            Sentence {
+                start: 5.0,
+                end: 6.0,
+                text: "Please cut Outlook.".into(),
+                words: vec![
+                    word(5.0, 5.3, "Please"),
+                    word(5.3, 5.5, "cut"),
+                    word(5.5, 6.0, "Outlook."),
+                ],
+            },
+        ])
     }
     fn filmstrip(&self, _: &Path, out: &Path) -> blade_media::Result<Filmstrip> {
         fs::write(out, "strip").unwrap();
@@ -489,4 +551,111 @@ fn sources_are_checked_and_moved_files_found() {
     assert_eq!(sources["sources"][0]["status"], "ok");
     assert!(rig.ok("log", json!({})).contains("blade"));
     assert!(rig.ok("frame", json!({ "time": "1" })).ends_with(".jpg"));
+}
+
+#[test]
+fn text_transcript_and_find() {
+    // FakeMedia: each 10 s file shows a Google page, then Outlook from
+    // 7.25 s (the first settled read after it appears) to 8 s, then the
+    // consent screen. Someone says "Please cut Outlook." at 5 s.
+    let rig = Rig::new("see");
+    rig.ok("new", json!({ "name": "screen", "fps": "30" }));
+    rig.ok(
+        "add",
+        json!({ "files": [rig.file("a.mov"), rig.file("b.mov")] }),
+    );
+
+    let found = rig.send("find", json!({ "words": ["outlook"] })).result.unwrap();
+    let hits: Vec<(&str, &str)> = found["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h["range"].as_str().unwrap(), h["in"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        hits,
+        vec![
+            ("0:05.500..0:06.000", "said"),
+            ("0:07.267..0:08.000", "shown"),
+            ("0:15.500..0:16.000", "said"),
+            ("0:17.267..0:18.000", "shown"),
+        ]
+    );
+    assert_eq!(
+        rig.ok("find", json!({ "words": ["Outlook"], "in": "shown", "ranges": true })),
+        "0:07.267..0:08.000 0:17.267..0:18.000"
+    );
+    assert_eq!(
+        rig.ok("find", json!({ "words": ["cut out"], "in": "said", "ranges": true })),
+        "0:05.300..0:06.000 0:15.300..0:16.000"
+    );
+    assert!(rig.ok("find", json!({ "words": ["zebra"] })).contains("not on screen or said"));
+    assert_eq!(rig.code("find", json!({ "words": ["x"], "in": "heard" })), "bad_args");
+
+    let text = rig.ok("text", json!({ "range": "0..10" }));
+    assert_eq!(
+        text,
+        "0:00.000  Google hasn't verified this app\n\
+         0:07.267  Mail - Aveek Patra - Outlook\n\
+         0:08.000  Select what Aturno can access"
+    );
+
+    // A cut inside a sentence drops the cut words and splits the line.
+    rig.ok("delete", json!({ "ranges": ["5.45..5.7"] }));
+    let transcript = rig.ok("transcript", json!({ "range": "0..9" }));
+    assert_eq!(
+        transcript,
+        "0:01.000..0:02.000  Hello, this is a test.\n0:05.000..0:05.434  Please cut"
+    );
+
+    let app = rig.send("app", json!({ "background": true })).result.unwrap();
+    assert_eq!(app["connected"], false, "no app is listening in tests");
+}
+
+#[test]
+fn the_agent_holds_the_timeline_until_the_person_takes_over() {
+    let rig = Rig::new("lock");
+    let person = |cmd: &str, args: Value| {
+        rig.request(Request {
+            id: 1,
+            cmd: cmd.into(),
+            project: None,
+            by: Author::You,
+            agent: None,
+            op_id: None,
+            if_rev: None,
+            dry_run: false,
+            args,
+        })
+    };
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov")] }));
+
+    // The agent's add took the timeline: the person's edits wait, notes don't.
+    let refused = person("delete", json!({ "ranges": ["0..1"] }));
+    assert_eq!(refused.error.unwrap().code, "locked");
+    assert!(person("mark", json!({ "target": "2", "text": "keep this" })).ok);
+    assert!(person("frame", json!({ "time": "1" })).ok, "looking never waits");
+    assert!(rig.ok("status", json!({})).contains("claude holds the timeline"));
+
+    // The person takes over: the agent can read but not edit.
+    assert!(person("takeover", json!({})).ok);
+    assert_eq!(rig.code("delete", json!({ "ranges": ["0..1"] })), "taken_over");
+    rig.ok("timeline", json!({}));
+    assert!(person("delete", json!({ "ranges": ["0..1"] })).ok);
+    assert!(rig.ok("status", json!({})).contains("the person took over"));
+
+    // Handing back lets the agent in again; unlock lets the person in.
+    assert!(person("handback", json!({})).ok);
+    rig.ok("delete", json!({ "ranges": ["0..1"] }));
+    assert_eq!(rig.ok("unlock", json!({})), "the timeline is free for the person");
+    assert!(person("delete", json!({ "ranges": ["0..1"] })).ok);
+
+    // A long hold, and the lock in the state the app gets.
+    assert!(rig.ok("lock", json!({ "for": "10m" })).contains("600s"));
+    let state = rig.send("status", json!({})).result.unwrap();
+    assert_eq!(state["lock"]["holder"], "agent");
+    assert!(state["lock"]["expires_in"].as_f64().unwrap() > 590.0);
+    assert_eq!(rig.code("lock", json!({ "for": "soon" })), "bad_args");
+    assert_eq!(rig.code("takeover", json!({})), "bad_args", "only the person takes over");
 }

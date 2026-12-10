@@ -56,7 +56,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub fn exit_code(code: &str) -> u8 {
     match code {
         "bad_args" | "bad_time" | "out_of_range" | "ambiguous_project" => 2,
-        "rev_conflict" => 3,
+        "rev_conflict" | "taken_over" | "locked" => 3,
         "not_found" | "no_project" => 4,
         "engine_unavailable" => 5,
         "timeout" => 6,

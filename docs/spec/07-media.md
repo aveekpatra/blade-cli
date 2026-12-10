@@ -51,6 +51,15 @@ On a screen recording a moving pointer or a few typed letters stay under 0.5%, a
 
 The list is measured in the background when a project opens and cached by the source's fingerprint, about 120 KB per hour. Laying it on the timeline maps each clip's source range to sample steps, so a cut is never smoothed over: a still stretch ends at every clip edge where the footage does not carry on.
 
+## Text on screen and speech
+
+The engine reads what is on screen and what is said once per source, on this Mac, and caches both by fingerprint. Nothing leaves the machine. Apple's speech framework has no Objective-C API, so a small Swift helper, `blade-see`, sits next to the `blade` binary (and in the app's `Contents/Helpers`). The engine runs it and reads JSON lines from it: progress, then one result per frame or sentence.
+
+- Screen text uses Vision's accurate recognizer on full-size frames. Reading every frame would take an hour for an hour of footage, so the engine reads only where the picture changed: the first frame, then each frame where at least 1% of pixels changed since the last read and the picture is quiet right after, so no frame is caught mid-zoom. A picture that never settles is read every 3 s. A frame's text counts until the next read. Lines Vision is less than 30% sure of are dropped.
+- Speech uses `SpeechAnalyzer` with the on-device model for the Mac's language, with a time for every word. If the model is not installed, the error says to turn on Dictation for that language.
+- Both run as jobs in the background when a project opens, after motion, so the app shows them and `find` answers at once. A command that needs them before they finish waits for the same job instead of starting another.
+- The first screen text on a Mac loads Vision's model, which took about a minute once. After that a frame takes about 0.13 s, and a 10-minute screen recording takes under a minute.
+
 ## Playback in the app
 
 The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
@@ -84,6 +93,9 @@ These are acceptance tests. Measure on an M1 MacBook Air with 1080p H.264 and 4K
 | Filmstrip and peaks for one hour of footage | under 30 s, in the background |
 | Picture changes for one hour of footage | under 90 s, in the background |
 | `still` or `scenes` once measured | under 15 ms |
+| Screen text for 10 minutes of screen recording | under 60 s, in the background |
+| Transcript for one hour of speech | under 60 s, in the background |
+| `find`, `text` or `transcript` once read | under 50 ms |
 | Copy export | disk speed |
 | H.264 export at 1080p | at least 8x real time |
 | App timeline redraw | under 4 ms |

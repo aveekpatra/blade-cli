@@ -4,7 +4,7 @@ Blade is a video editor. The user works in a macOS app and you work through the 
 
 ## This build
 
-Blade 0.2 can open footage, cut, look at frames, find still stretches and screen changes, take notes and export. Not built yet: `audio`, `silence`, `show`, `play`, `say` and `wait` answer `not_implemented`, and the app draws no waveform. Work without them: use `still` and `sheet` to look, and tell the user in chat when a round of edits is ready.
+Blade 0.2 can open footage, cut, read the text on screen and what is said, find words, look at frames, find still stretches and screen changes, take notes and export. Not built yet: `audio`, `silence`, `show`, `play`, `say` and `wait` answer `not_implemented`, and the app draws no waveform. Work without them: use `still` and `sheet` to look, and tell the user in chat when a round of edits is ready.
 
 ## Start
 
@@ -28,6 +28,19 @@ blade status
 | `m3-10f`, `c4.end+0.5s` | any of these plus or minus frames or seconds |
 
 A range is `a..b`. It includes a and stops before b. A marker or clip id is a range too. Anything Blade prints can be pasted back in.
+
+## Read before you look
+
+Blade reads every source on this Mac when it opens: the text on screen, and what is said. Searching that text is the fastest way to find a moment. Look at frames only to place the exact cut.
+
+```bash
+blade find outlook                # every stretch where "outlook" is on screen or said
+blade find consent screen --in shown
+blade text 0:10..0:30             # the text on screen as it changes
+blade transcript                  # what is said, a line per sentence
+```
+
+`find` prints ranges like `0:12.617..0:18.933  shown  Mail - Aveek Patra - Outlook`. Check a hit with a sheet before you cut: the same word can be on screen for other reasons, like a menu or a tab title. The first `find` after opening may wait while the background job finishes; the app shows its progress.
 
 ## Look before you cut
 
@@ -96,6 +109,10 @@ EOF
 
 ## Work with the user
 
+While you work, you hold the timeline: every command holds it for a minute, and the person's edits wait so your times stay right. The app frames the window in blue and shows what you are doing. Run `blade lock --for 10m` before a long think, and `blade unlock` when a round of work is done, so the person can edit again. If the person takes over, your edits answer `taken_over`: stop, tell them what you were doing, and wait for them to hand back. Reading still works.
+
+The app is optional. You can edit with it closed or hidden. `blade app` brings it to the front when the user wants to watch or review, `blade app --background` keeps it running hidden, and `blade app --quit` closes it. Ask before bringing it forward while the user is doing something else.
+
 ```bash
 blade done m1 --reply "Cut the cough, 34 frames"   # after handling a marker
 blade mark 2:14 "Is this the take you want?"        # ask about a moment
@@ -121,6 +138,7 @@ blade export ~/Desktop/final.mp4 --wait
 
 | Code | Do this |
 |---|---|
+| `taken_over` | The user took the timeline from you. Stop editing, say where you were, and wait for them to hand it back. |
 | `rev_conflict` | The user edited. Run `blade log --since <your rev>`, look again, redo your plan. |
 | `ambiguous_project` | Add `-p <name>`. |
 | `bad_time` | Fix the time. The message shows the syntax. |

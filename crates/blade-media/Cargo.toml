@@ -1,6 +1,6 @@
 [package]
 name = "blade-media"
-description = "Media access for Blade: probing, frames, filmstrips, waveform peaks, export."
+description = "Media access for Blade: probing, frames, filmstrips, waveform peaks, screen text, speech, export."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 blade-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 # Apple frameworks, only on macOS, so the crate still builds on Linux.

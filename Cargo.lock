@@ -99,6 +99,8 @@ dependencies = [
  "objc2-core-text",
  "objc2-foundation",
  "objc2-image-io",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

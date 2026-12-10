@@ -30,8 +30,16 @@ struct BladeApp: App {
                         .keyboardShortcut("-")
                     Button("Zoom to Fit") { AppModel.shared.active?.zoom = 1 }
                     Divider()
-                    Button("Hand Back to Agent") { AppModel.shared.active?.composer = .handoff }
-                        .keyboardShortcut(.return)
+                    Button("Take Over") { AppModel.shared.active?.takeOver() }
+                        .keyboardShortcut(".")
+                        .disabled(!(AppModel.shared.active?.agentHolds ?? false))
+                    Button("Hand Back") {
+                        guard let store = AppModel.shared.active else { return }
+                        if store.personHolds { store.handBack() } else { store.composer = .handoff }
+                    }
+                    .keyboardShortcut(.return)
+                    .disabled(!canHandBack)
+                    Divider()
                     Button("Export...") { Panels.export() }.keyboardShortcut("e")
                 }
                 CommandGroup(replacing: .help) {
@@ -39,6 +47,13 @@ struct BladeApp: App {
                 }
             }
     }
+}
+
+/// Hand Back works when the person holds the timeline, or an agent waits.
+@MainActor
+private var canHandBack: Bool {
+    guard let store = AppModel.shared.active else { return false }
+    return store.personHolds || (store.activity?.waiting ?? false)
 }
 
 /// Open and save panels for the menu commands.

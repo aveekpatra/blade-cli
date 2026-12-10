@@ -62,6 +62,17 @@ pub enum Command {
     /// Run the engine in the foreground. It normally starts by itself.
     #[serde(skip)]
     Serve,
+    /// Bring the app to the front, or keep it out of the way. Edits work
+    /// the same with the app in front, hidden, or not running at all.
+    App {
+        /// Run the app hidden: it keeps the project up to date without
+        /// taking the screen. The person can click its Dock icon any time.
+        #[arg(long, conflicts_with = "quit")]
+        background: bool,
+        /// Quit the app. The engine and the project stay open.
+        #[arg(long)]
+        quit: bool,
+    },
 
     // Projects
     /// Create and open an empty project.
@@ -188,6 +199,39 @@ pub enum Command {
         #[arg(long)]
         times: bool,
     },
+    /// The text on screen as it changes, read on this Mac. Each time shows
+    /// the lines that are new.
+    Text {
+        range: Option<String>,
+        /// Every line at each time, not only the new ones.
+        #[arg(long)]
+        all: bool,
+    },
+    /// What is said, a line per sentence with its range.
+    Transcript { range: Option<String> },
+    /// Where words are on screen or said. Prints ranges with the line.
+    Find {
+        #[arg(required = true, num_args = 1..)]
+        words: Vec<String>,
+        /// Only `shown` (on screen) or only `said`.
+        #[arg(long = "in", value_name = "WHERE")]
+        r#in: Option<String>,
+        /// Look only in this range.
+        #[arg(long)]
+        range: Option<String>,
+        /// Print the ranges on one line, ready for `blade delete`.
+        #[arg(long)]
+        ranges: bool,
+    },
+    /// Hold the timeline while you think, so the person's edits wait. Any
+    /// command already holds it for a minute; this holds it longer.
+    Lock {
+        /// How long, like 90s or 10m. Default 1m.
+        #[arg(long = "for", value_name = "TIME")]
+        r#for: Option<String>,
+    },
+    /// Give the timeline back to the person when a round of work is done.
+    Unlock,
     /// History: revision, who, when, what.
     Log {
         #[arg(long)]

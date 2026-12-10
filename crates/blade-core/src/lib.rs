@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod edit;
 pub mod error;
 pub mod journal;
+pub mod lock;
 pub mod model;
 pub mod protocol;
 pub mod time;

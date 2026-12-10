@@ -100,6 +100,13 @@ struct StripView: View {
                 if isClick, inClips {
                     store.selectedClip = store.project.clip(at: layout.frame(at: value.location.x))?.clip.id
                 }
+                // A click on empty space in the notes lane is M at that time.
+                if isClick, value.startLocation.y < clipsTop, note(near: value.location.x, layout) == nil,
+                   !store.project.timeline.isEmpty {
+                    store.rate = 0
+                    store.seek(layout.frame(at: value.location.x))
+                    store.composer = .note
+                }
             }
     }
 
@@ -118,9 +125,11 @@ struct StripView: View {
         case .active(let point):
             store.hoverFrame = layout.frame(at: point.x)
             store.hoverNote = point.y < clipsTop ? note(near: point.x, layout)?.id : nil
+            store.hoverInNotes = point.y < clipsTop
         case .ended:
             store.hoverFrame = nil
             store.hoverNote = nil
+            store.hoverInNotes = false
         }
     }
 
@@ -216,13 +225,34 @@ struct StripView: View {
             }
         }
 
-        // Pointer position and its time.
-        if let hover = store.hoverFrame, store.hoverNote == nil {
+        // With no notes yet, say what the lane is for.
+        if project.markers.isEmpty, store.hoverFrame == nil, !project.timeline.isEmpty {
+            let hint = Text("Notes for the agent: press M or click here").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
+            gc.draw(hint, at: CGPoint(x: 10, y: mid), anchor: .leading)
+        }
+
+        // Pointer position, its time, and a ghost note where M or a click would put one.
+        if let hover = store.hoverFrame, store.hoverNote == nil, !project.timeline.isEmpty {
             let x = layout.x(hover)
             gc.fill(Path(CGRect(x: x - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.25)))
+            let d: CGFloat = 6
+            let ghost = Path(ellipseIn: CGRect(x: x - d / 2, y: mid - d / 2, width: d, height: d))
+            if store.hoverInNotes {
+                gc.fill(ghost, with: .color(Ink.you.opacity(0.55)))
+            } else {
+                gc.stroke(ghost, with: .color(Ink.you.opacity(0.5)), lineWidth: 1)
+            }
+            let hint = store.hoverInNotes ? "Click to add a note  (M)" : "Press M to add a note here"
             let label = Text(store.fps.clock(hover)).font(.mono(10)).foregroundStyle(Theme.tertiary)
-            let flip = x > size.width - 70
-            gc.draw(label, at: CGPoint(x: flip ? x - 5 : x + 5, y: mid), anchor: flip ? .trailing : .leading)
+                + Text("   \(hint)").font(.system(size: 10)).foregroundStyle(Ink.you.opacity(store.hoverInNotes ? 0.85 : 0.55))
+            // The label sits on the strip's color so notes under it never garble it.
+            let resolved = gc.resolve(label)
+            let measured = resolved.measure(in: CGSize(width: size.width, height: notesHeight + 4))
+            let flip = x > size.width - measured.width - 24
+            let left = flip ? x - 8 - measured.width : x + 8
+            let back = CGRect(x: left - 4, y: mid - measured.height / 2 - 1, width: measured.width + 8, height: measured.height + 2)
+            gc.fill(Path(roundedRect: back, cornerRadius: 4, style: .continuous), with: .color(Theme.strip))
+            gc.draw(resolved, at: CGPoint(x: left, y: mid), anchor: .leading)
         }
 
         // Playhead through all three lanes.

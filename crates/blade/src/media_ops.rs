@@ -200,12 +200,17 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
         let p = shared.lock().unwrap();
         (p.name().to_string(), p.project().sources.clone())
     };
-    crate::motion::warm(
+    crate::see::warm(
         engine,
+        &name,
         sources
             .iter()
-            .filter(|s| s.video.is_some())
-            .map(|s| (PathBuf::from(&s.path), s.fingerprint.hash.clone()))
+            .map(|s| crate::see::Warm {
+                path: PathBuf::from(&s.path),
+                key: s.fingerprint.hash.clone(),
+                video: s.video.is_some(),
+                audio: s.audio.is_some(),
+            })
             .collect(),
     );
     let dir = engine.dirs.cache.join("filmstrips");

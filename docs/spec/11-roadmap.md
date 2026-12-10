@@ -37,9 +37,12 @@ The smallest version that is worth using.
 - [x] Shot change detection, `blade scenes`
 - [x] `motion` and `still`, so screen recordings can be cut without sound
 - [x] `sheet --scenes`, a storyboard in one command
-- [ ] On-device transcript with word times, using Apple's `SpeechAnalyzer`. No model to bundle, nothing leaves the Mac.
-- [ ] On-screen text with the Vision framework, read once per screen that `scenes` finds, so a screen recording can be searched like a transcript
-- [ ] `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
+- [x] On-device transcript with word times, using Apple's `SpeechAnalyzer`. No model to bundle, nothing leaves the Mac.
+- [x] On-screen text with the Vision framework, read wherever the picture settles after a change, so a screen recording can be searched like a transcript
+- [x] `blade text`, `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
+- [x] `blade app` to bring the app forward, run it hidden, or quit it
+- [x] One editor at a time: an agent holds the timeline while it works, the person can take over
+- [ ] Ask which language to transcribe when the Mac's language has no model
 - [ ] Frame-exact copy export without edit lists, by re-encoding only the frames around each cut
 
 ## Later, maybe

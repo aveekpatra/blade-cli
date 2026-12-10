@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use blade_core::Frame;
 use blade_core::model::{Audio, Video};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[cfg(target_os = "macos")]
@@ -139,6 +140,44 @@ pub struct ExportPlan {
     pub out: PathBuf,
 }
 
+/// One line of text read from a frame. The box is measured from the top
+/// left, as a share (0..1) of the frame's width and height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextLine {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub confidence: f32,
+}
+
+/// The text on one frame, `t` seconds after the start of the source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenText {
+    pub t: f64,
+    pub lines: Vec<TextLine>,
+}
+
+/// A spoken word, in seconds after the start of the source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// A spoken sentence with its words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sentence {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<Word>,
+}
+
 pub trait MediaBackend: Send + Sync {
     fn probe(&self, path: &Path) -> Result<Probe>;
     fn frame_index(&self, path: &Path) -> Result<FrameIndex>;
@@ -153,6 +192,17 @@ pub trait MediaBackend: Send + Sync {
     /// and sample `i + 1`.
     fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>>;
     fn peaks(&self, path: &Path, out: &Path) -> Result<()>;
+    /// Reads the text on screen at each time, in seconds after the start, on
+    /// the device. `progress` gets 0..1 and returns false to cancel.
+    fn read_text(
+        &self,
+        path: &Path,
+        times: &[f64],
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Vec<ScreenText>>;
+    /// Transcribes the first audio track on the device, sentence by
+    /// sentence, with word times.
+    fn transcribe(&self, path: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<Sentence>>;
     /// `progress` gets 0..1 and returns false to cancel.
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()>;
 }
@@ -194,6 +244,12 @@ impl MediaBackend for Unavailable {
     }
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         Err(MediaError::NotImplemented("peaks"))
+    }
+    fn read_text(&self, _: &Path, _: &[f64], _: &dyn Fn(f32) -> bool) -> Result<Vec<ScreenText>> {
+        Err(MediaError::NotImplemented("screen text"))
+    }
+    fn transcribe(&self, _: &Path, _: &dyn Fn(f32) -> bool) -> Result<Vec<Sentence>> {
+        Err(MediaError::NotImplemented("transcription"))
     }
     fn export(&self, _: &ExportPlan, _: &dyn Fn(f32) -> bool) -> Result<()> {
         Err(MediaError::NotImplemented("export"))

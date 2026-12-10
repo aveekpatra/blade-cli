@@ -70,6 +70,7 @@ Several agents can use Blade at once, each from its own shell, the way several a
 | Cache | `~/Library/Caches/Blade/` |
 | Logs | `~/Library/Logs/Blade/engine.log` |
 | CLI binary | `Blade.app/Contents/Helpers/blade`, linked from `~/.local/bin/blade` |
+| Screen text and speech helper | `Blade.app/Contents/Helpers/blade-see`, next to the CLI. Swift, because `SpeechAnalyzer` has no Objective-C API. See [Media](07-media.md). |
 | Agent skill | `~/.claude/skills/blade/SKILL.md` |
 
 The CLI sits in `Contents/Helpers` because `Contents/MacOS/Blade` and `Contents/MacOS/blade` are the same file on a case-insensitive disk.

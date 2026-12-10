@@ -4,7 +4,6 @@
 //! the way talking heads are cut with `silence`.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,13 +29,56 @@ const SCENES_GAP: f64 = 0.75;
 /// Longest wait for the picture to settle after a change, in seconds.
 const SCENES_WAIT: f64 = 2.0;
 
-/// One clip of the range, with what is needed to measure it.
-struct Placed {
-    at: Frame,
-    src_in: Frame,
-    src_out: Frame,
-    path: PathBuf,
-    key: String,
+/// One clip of a range, with its source file.
+pub struct Placed {
+    pub at: Frame,
+    pub src_in: Frame,
+    pub src_out: Frame,
+    pub path: PathBuf,
+    pub key: String,
+    pub video: bool,
+    pub audio: bool,
+}
+
+impl Placed {
+    /// How far to add to a source frame to get its timeline frame.
+    pub fn shift(&self) -> Frame {
+        self.at - self.src_in
+    }
+}
+
+/// The project's name and rate, the range (the whole timeline when
+/// `target` is `None`), and the clips that overlap it. Fails if a clip's
+/// file is offline.
+pub fn clips(
+    engine: &Arc<Engine>,
+    req: &Request,
+    target: Option<&str>,
+) -> Result<(String, Fps, Span, Vec<Placed>)> {
+    let shared = engine.pick(req.project.as_deref())?;
+    let p = shared.lock().unwrap();
+    let project = p.project();
+    let span = match target {
+        Some(text) => range(project, text)?,
+        None => Span::new(0, project.timeline.len()),
+    };
+    let mut placed = Vec::new();
+    for (at, clip) in project.timeline.placed() {
+        if at >= span.end || at + clip.len() <= span.start {
+            continue;
+        }
+        let s = source(project, &clip.source)?;
+        placed.push(Placed {
+            at,
+            src_in: clip.src_in,
+            src_out: clip.src_out,
+            path: check_online(s)?,
+            key: s.fingerprint.hash.clone(),
+            video: s.video.is_some(),
+            audio: s.audio.is_some(),
+        });
+    }
+    Ok((p.name().to_string(), project.fps, span, placed))
 }
 
 /// The measured levels for the timeline frames in `target` (the whole
@@ -46,33 +88,8 @@ pub fn levels(
     req: &Request,
     target: Option<&str>,
 ) -> Result<(Fps, Span, Vec<Level>)> {
-    let shared = engine.pick(req.project.as_deref())?;
-    let (fps, span, placed) = {
-        let p = shared.lock().unwrap();
-        let project = p.project();
-        let span = match target {
-            Some(text) => range(project, text)?,
-            None => Span::new(0, project.timeline.len()),
-        };
-        let mut placed = Vec::new();
-        for (at, clip) in project.timeline.placed() {
-            if at >= span.end || at + clip.len() <= span.start {
-                continue;
-            }
-            let s = source(project, &clip.source)?;
-            if s.video.is_none() {
-                continue;
-            }
-            placed.push(Placed {
-                at,
-                src_in: clip.src_in,
-                src_out: clip.src_out,
-                path: check_online(s)?,
-                key: s.fingerprint.hash.clone(),
-            });
-        }
-        (project.fps, span, placed)
-    };
+    let (name, fps, span, mut placed) = clips(engine, req, target)?;
+    placed.retain(|c| c.video);
 
     // Measuring can take seconds the first time, so the project is not
     // locked while it runs.
@@ -84,7 +101,7 @@ pub fn levels(
         let changes = match measured.get(&c.key) {
             Some(found) => found.clone(),
             None => {
-                let found = Arc::new(measure(engine, &c.path, &c.key)?);
+                let found = Arc::new(measure(engine, &name, &c.path, &c.key)?);
                 measured.insert(c.key.clone(), found.clone());
                 found
             }
@@ -120,42 +137,16 @@ pub fn levels(
     Ok((fps, span, levels))
 }
 
-/// Measures every video source of the project in the background, so the
-/// first `still` or `scenes` answers at once. Started when a project opens.
-pub fn warm(engine: &Arc<Engine>, sources: Vec<(PathBuf, String)>) {
-    let engine = Arc::downgrade(engine);
-    std::thread::spawn(move || {
-        for (path, key) in sources {
-            // Stop if the engine is shutting down.
-            let Some(engine) = engine.upgrade() else { return };
-            if path.exists() {
-                let _ = measure(&engine, &path, &key);
-            }
-        }
-    });
-}
-
-/// The source's changes, from the cache or measured now.
-fn measure(engine: &Arc<Engine>, path: &Path, key: &str) -> Result<Vec<f32>> {
+/// The source's changes, from the cache or measured now as a job.
+pub fn measure(engine: &Engine, project: &str, path: &Path, key: &str) -> Result<Vec<f32>> {
     let file = engine
         .dirs
         .cache
         .join("motion")
         .join(format!("{key}-{}ms.json", (STEP * 1000.0).round() as u32));
-    if let Some(found) = fs::read(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<f32>>(&bytes).ok())
-    {
-        return Ok(found);
-    }
-    let changes = engine.media.motion(path, STEP).map_err(media_error)?;
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let partial = file.with_extension("partial");
-    fs::write(&partial, serde_json::to_vec(&changes).expect("numbers serialize"))?;
-    fs::rename(&partial, &file)?;
-    Ok(changes)
+    crate::see::cached(engine, project, "motion", key, &file, |_| {
+        engine.media.motion(path, STEP).map_err(media_error)
+    })
 }
 
 /// `0.5%` or `0.5` (also a percent) as a share, 0..1.

@@ -17,6 +17,11 @@ struct ProjectView: View {
                 .padding([.horizontal, .bottom], Theme.edge)
         }
         .background(Theme.background)
+        .overlay {
+            if store.agentHolds {
+                LockFrame().transition(.opacity)
+            }
+        }
         .overlay { if store.showKeys { KeysSheet() } }
         .focusable()
         .focusEffectDisabled()
@@ -45,6 +50,11 @@ struct ProjectView: View {
         }
         .padding(.horizontal, Theme.edge + 6)
         .frame(height: 32)
+        .overlay {
+            if let hint = store.lockHint {
+                LockHint(text: hint)
+            }
+        }
     }
 
     /// A live project plays through AVPlayer; the demo walks the playhead itself.
@@ -123,5 +133,38 @@ private struct KeyHandling: ViewModifier {
                 store.showKeys.toggle()
                 return .handled
             }
+    }
+}
+
+/// The agent holds the timeline: a blue frame with a soft glow around the
+/// window, like ego-browser's frame around a page an agent drives. It fades
+/// in and out with the lock, which the agent causes. It never takes clicks.
+struct LockFrame: View {
+    var body: some View {
+        ConcentricRectangle(corners: .concentric(minimum: .fixed(10)), isUniform: true)
+            .stroke(Ink.agent.opacity(0.85), lineWidth: 2)
+            .shadow(color: Ink.agent.opacity(0.6), radius: 8)
+            .shadow(color: Ink.agent.opacity(0.25), radius: 18)
+            .padding(3)
+            .allowsHitTesting(false)
+    }
+}
+
+/// After an edit the agent's lock stopped: why, and the way out. Shows at
+/// once, because a key caused it.
+struct LockHint: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text).font(.system(size: 12)).foregroundStyle(Theme.primary)
+            Keycap([.symbol("command"), .text(".")])
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: 28)
+        .background(Theme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(Ink.agent.opacity(0.5), lineWidth: 1))
+        .allowsHitTesting(false)
     }
 }

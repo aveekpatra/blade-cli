@@ -132,6 +132,9 @@ struct ProjectState: Codable, Equatable, Sendable {
     /// Who made the last change.
     var last: LastChange? = nil
     var path: String? = nil
+    /// Who holds the timeline. The store keeps its own copy, because `lock`
+    /// events change it between states.
+    var lock: LockInfo? = nil
 
     static let empty = ProjectState(name: "Blade", fps: Fps(30), size: Size(width: 1920, height: 1080), rev: 0,
                                     sources: [], timeline: [], markers: [])
@@ -171,6 +174,21 @@ struct ProjectState: Codable, Equatable, Sendable {
     func clip(at frame: Int) -> (start: Int, clip: Clip)? {
         placed.first { $0.start <= frame && frame < $0.start + $0.clip.length }
     }
+
+    /// The window title: the first file on the timeline with its extension,
+    /// "and 2 more" when there are others, and the project name only when it
+    /// says something the file name does not.
+    var title: (file: String, project: String?) {
+        var order: [String] = []
+        for clip in timeline where !order.contains(clip.source) { order.append(clip.source) }
+        if order.isEmpty { order = sources.map(\.id) }
+        let names = order.compactMap { id in sources.first { $0.id == id }?.name }
+        guard let first = names.first else { return (name, nil) }
+        let file = names.count > 1 ? "\(first) and \(names.count - 1) more" : first
+        func plain(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let stem = (first as NSString).deletingPathExtension
+        return (file, plain(stem) == plain(name) ? nil : name)
+    }
 }
 
 /// Where a source's thumbnails are in its sprite: left to right, top to bottom.
@@ -186,6 +204,22 @@ struct FilmstripInfo: Codable, Equatable, Sendable {
         case path, interval, cols, count
         case tileWidth = "tile_width"
         case tileHeight = "tile_height"
+    }
+}
+
+/// Who holds the timeline: an agent while it works, or the person after
+/// taking over. See docs/spec/09-app.md.
+struct LockInfo: Codable, Equatable, Sendable {
+    /// "agent" or "person".
+    var holder: String
+    var agent: String?
+    var doing: String?
+    /// Seconds until the lock lapses on its own.
+    var expiresIn: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case holder, agent, doing
+        case expiresIn = "expires_in"
     }
 }
 
@@ -207,4 +241,11 @@ struct EngineEvent: Decodable, Sendable {
     var progress: Double?
     var status: String?
     var detail: String?
+    /// `activity`: who read something, and what.
+    var agent: String?
+    var text: String?
+    /// `app`: front, background or quit.
+    var action: String?
+    /// `lock`, and `state` when the engine puts it beside the project.
+    var lock: LockInfo?
 }

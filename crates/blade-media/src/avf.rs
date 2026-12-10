@@ -11,6 +11,7 @@ mod draw;
 mod export;
 mod motion;
 mod probe;
+mod see;
 mod source;
 
 use std::path::Path;
@@ -19,7 +20,7 @@ use objc2::rc::autoreleasepool;
 
 use crate::{
     ExportPlan, Filmstrip, FrameIndex, FrameRequest, MediaBackend, MediaError, Probe, Result,
-    SheetRequest,
+    ScreenText, Sentence, SheetRequest,
 };
 
 /// The AVFoundation backend.
@@ -53,6 +54,19 @@ impl MediaBackend for Avf {
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         // Milestone M2.
         Err(MediaError::NotImplemented("peaks"))
+    }
+
+    fn read_text(
+        &self,
+        path: &Path,
+        times: &[f64],
+        progress: &dyn Fn(f32) -> bool,
+    ) -> Result<Vec<ScreenText>> {
+        see::read_text(path, times, progress)
+    }
+
+    fn transcribe(&self, path: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<Sentence>> {
+        see::transcribe(path, progress)
     }
 
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {

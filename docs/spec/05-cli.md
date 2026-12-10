@@ -34,6 +34,9 @@ The CLI is a thin client. It turns arguments into one request, sends it to the e
 | `blade skill install` | Writes `~/.claude/skills/blade/SKILL.md`. `blade skill uninstall` removes it. |
 | `blade doctor` | Checks the engine, the CLI link, the skill, the app version and free cache space. Prints one line per check. |
 | `blade version` | CLI and engine versions. |
+| `blade lock [--for 1m]` | Holds the timeline so the person's edits wait. Every command already holds it for a minute; this holds it longer. See [Editing](04-editing.md#one-editor-at-a-time). |
+| `blade unlock` | Gives the timeline back to the person. Run it when a round of work is done. |
+| `blade app [--background \| --quit]` | Brings Blade.app to the front with the project. `--background` keeps it running hidden, so it stays up to date without taking the screen; the person can click its Dock icon any time. `--quit` closes it; the engine and project stay open. Editing never needs the app. |
 | `blade serve` | Runs the engine in the foreground. The CLI and the app start it on their own, so this is for debugging. |
 
 ## Projects
@@ -71,6 +74,9 @@ jobs     filmstrip s3 62%
 | `blade motion [range] [--every 1s]` | How much the picture changes: the largest change in each step, as a share of pixels, with a bar. |
 | `blade still [range] [--below 0.5%] [--min 2s] [--keep 0s] [--ranges]` | Stretches where the picture changes less than `--below` for at least `--min`: waits in a screen recording, a shot held too long. `--keep` leaves that much of each stretch, half at each end, so a delete leaves a short pause instead of a jump. With `--ranges`, prints them on one line, ready for `delete`. |
 | `blade scenes [range] [--above 20%] [--times]` | Big changes of picture: a new screen, a cut, a zoom. Prints the first frame after each one settles. With `--times`, prints the times on one line, ready for `sheet`. |
+| `blade text [range] [--all]` | The text on screen as it changes, read on this Mac. Each time prints the lines that are new since the last. |
+| `blade transcript [range]` | What is said, one line per sentence with its range. A cut inside a sentence splits it. |
+| `blade find <words>... [--in shown\|said] [--range <range>] [--ranges]` | Every stretch where the words are on screen or said, with the line they are in. The last word may be the start of a longer one. With `--ranges`, prints them on one line, ready for `delete` after you check them. |
 | `blade log [--since <rev>] [--limit 20]` | History: revision, who, when, what. |
 
 ```

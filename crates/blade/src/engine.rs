@@ -283,6 +283,7 @@ impl Engine {
         drop(strips);
         state["filmstrips"] = Value::Object(by_source);
         state["path"] = json!(p.path.display().to_string());
+        state["lock"] = p.lock_json();
         // Who made the last change, so the app can show what an agent did.
         if let Some(last) = p.log.last() {
             state["last"] = json!({
@@ -305,6 +306,47 @@ impl Engine {
         let job = Arc::new(Job::new(id, kind, project, detail));
         self.jobs.lock().unwrap().push(job.clone());
         job
+    }
+
+    /// The running job of this kind for `detail`, or a new one. The bool is
+    /// true when the job is new and the caller must run it. Atomic, so two
+    /// requests never do the same work twice.
+    pub fn job_or_start(&self, kind: &str, project: &str, detail: &str) -> (Arc<Job>, bool) {
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs
+            .iter()
+            .find(|j| j.kind == kind && j.detail == detail && j.is_running())
+        {
+            return (job.clone(), false);
+        }
+        let id = format!("j{}", self.next_job.fetch_add(1, Ordering::SeqCst));
+        let job = Arc::new(Job::new(id, kind, project, detail.to_string()));
+        jobs.push(job.clone());
+        (job, true)
+    }
+
+    /// Sends an event to every subscriber of all projects, which is how the
+    /// app listens. Returns how many got it.
+    pub fn emit_to_apps(&self, event: &Value) -> usize {
+        let mut reached = 0;
+        self.subscribers.lock().unwrap().retain(|s| {
+            if s.project != "*" {
+                return true;
+            }
+            let alive = (s.sink)(event);
+            reached += usize::from(alive);
+            alive
+        });
+        reached
+    }
+
+    /// Tells the app who holds the timeline now.
+    pub fn emit_lock(&self, p: &OpenProject) {
+        let name = p.name().to_string();
+        self.emit(
+            &name,
+            json!({"event": "lock", "project": name, "lock": p.lock_json()}),
+        );
     }
 
     pub fn emit_job(&self, job: &Job) {

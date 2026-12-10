@@ -28,6 +28,7 @@ struct KeysSheet: View {
         ([.symbol("command"), .text("Z")], "Undo"),
     ]
     private let other: [Row] = [
+        ([.symbol("command"), .text(".")], "Take over from the agent"),
         ([.symbol("command"), .symbol("return")], "Hand back to the agent"),
         ([.symbol("command"), .text("E")], "Export"),
         ([.symbol("command"), .text("+"), .text("-")], "Zoom"),

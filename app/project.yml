@@ -33,13 +33,16 @@ targets:
       - name: Embed blade CLI
         basedOnDependencyAnalysis: false
         script: |
-          # The engine and CLI live in Contents/Helpers. See docs/spec/02-architecture.md.
-          BIN="${PROJECT_DIR}/../target/release/blade"
+          # The engine, the CLI and blade-see (screen text and speech) live in
+          # Contents/Helpers. See docs/spec/02-architecture.md.
           DEST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
-          if [ -f "$BIN" ]; then
-            mkdir -p "$DEST"
-            cp "$BIN" "$DEST/blade"
-            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --options runtime "$DEST/blade"
-          else
-            echo "warning: target/release/blade not found. Run: cargo build --release"
-          fi
+          mkdir -p "$DEST"
+          for NAME in blade blade-see; do
+            BIN="${PROJECT_DIR}/../target/release/$NAME"
+            if [ -f "$BIN" ]; then
+              cp "$BIN" "$DEST/$NAME"
+              codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --options runtime "$DEST/$NAME"
+            else
+              echo "warning: target/release/$NAME not found. Run: make cli"
+            fi
+          done
