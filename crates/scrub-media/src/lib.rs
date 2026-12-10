@@ -11,6 +11,11 @@ use scrub_core::Frame;
 use scrub_core::model::{Audio, Video};
 use thiserror::Error;
 
+#[cfg(target_os = "macos")]
+mod avf;
+#[cfg(target_os = "macos")]
+pub use avf::Avf;
+
 #[derive(Debug, Error)]
 pub enum MediaError {
     #[error("{0} is not implemented yet")]
@@ -148,9 +153,12 @@ pub trait MediaBackend: Send + Sync {
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()>;
 }
 
-/// The backend for this platform.
+/// The backend for this platform: AVFoundation on macOS, nothing elsewhere.
 pub fn backend() -> Box<dyn MediaBackend> {
-    Box::new(Unavailable)
+    #[cfg(target_os = "macos")]
+    return Box::new(Avf);
+    #[cfg(not(target_os = "macos"))]
+    return Box::new(Unavailable);
 }
 
 /// Length of a source in project frames, from its duration.

@@ -1,0 +1,56 @@
+//! The macOS backend: AVFoundation, Core Media, Core Graphics, Core Text and
+//! ImageIO through the objc2 crates. See docs/spec/07-media.md.
+//!
+//! Every call builds its own AVFoundation objects on the calling thread and
+//! drops them before returning, so `Avf` holds no state and is Send + Sync.
+//! Each call runs inside an autorelease pool because the engine's threads
+//! have none of their own.
+
+mod decode;
+mod draw;
+mod export;
+mod probe;
+mod source;
+
+use std::path::Path;
+
+use objc2::rc::autoreleasepool;
+
+use crate::{
+    ExportPlan, Filmstrip, FrameIndex, FrameRequest, MediaBackend, MediaError, Probe, Result,
+    SheetRequest,
+};
+
+/// The AVFoundation backend.
+pub struct Avf;
+
+impl MediaBackend for Avf {
+    fn probe(&self, path: &Path) -> Result<Probe> {
+        autoreleasepool(|_| probe::probe(path))
+    }
+
+    fn frame_index(&self, path: &Path) -> Result<FrameIndex> {
+        autoreleasepool(|_| probe::frame_index(path))
+    }
+
+    fn frames(&self, requests: &[FrameRequest]) -> Result<()> {
+        decode::frames(requests)
+    }
+
+    fn sheet(&self, request: &SheetRequest) -> Result<()> {
+        draw::sheet(request)
+    }
+
+    fn filmstrip(&self, path: &Path, out: &Path) -> Result<Filmstrip> {
+        autoreleasepool(|_| draw::filmstrip(path, out))
+    }
+
+    fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
+        // Milestone M2.
+        Err(MediaError::NotImplemented("peaks"))
+    }
+
+    fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
+        autoreleasepool(|_| export::export(plan, progress))
+    }
+}
