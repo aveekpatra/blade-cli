@@ -2,7 +2,8 @@ import Foundation
 import Darwin
 
 /// The app's connection to the engine: a Unix socket carrying JSON lines.
-/// It starts the engine when it cannot connect and reconnects with backoff.
+/// Answers carry the request's id; events carry "event". The app starts the
+/// engine when it cannot connect, and reconnects with backoff.
 /// See docs/spec/08-protocol.md.
 @MainActor
 @Observable
@@ -15,21 +16,38 @@ final class EngineClient {
         case offline(String)
     }
 
+    struct Failure: Error, Sendable {
+        var code: String
+        var message: String
+    }
+
     private(set) var status: Status = .connecting
     @ObservationIgnored private var started = false
-
-    /// SCRUB_DEMO=1: no engine, say so.
-    func markDemo() { status = .offline("Demo") }
+    @ObservationIgnored private let wire = Wire()
 
     func start() {
         guard !started else { return }
         started = true
-        let path = Self.socketPath
+        let (path, wire) = (Self.socketPath, wire)
         Thread {
-            Self.run(socketPath: path) { status in
-                Task { @MainActor in EngineClient.shared.status = status }
-            }
+            Self.run(socketPath: path, wire: wire)
         }.start()
+    }
+
+    /// SCRUB_DEMO=1: no engine, say so.
+    func markDemo() { status = .offline("Demo") }
+
+    /// Sends one request as the person (`by: you`) and waits for the answer.
+    func send(_ cmd: String, project: String?, args: [String: Any] = [:]) async -> Result<[String: Any], Failure> {
+        var request: [String: Any] = ["cmd": cmd, "by": "you", "args": args]
+        if let project { request["project"] = project }
+        let answer = await wire.request(request)
+        guard let answer else { return .failure(Failure(code: "engine_unavailable", message: "The engine is not running")) }
+        if answer["ok"] as? Bool == true {
+            return .success(answer["result"] as? [String: Any] ?? [:])
+        }
+        let error = answer["error"] as? [String: Any]
+        return .failure(Failure(code: error?["code"] as? String ?? "error", message: error?["message"] as? String ?? "failed"))
     }
 
     // MARK: Socket loop, off the main thread
@@ -40,18 +58,22 @@ final class EngineClient {
             .appending(path: "Library/Application Support/Scrub/engine.sock").path
     }
 
-    nonisolated private static func run(socketPath: String, report: @escaping @Sendable (Status) -> Void) {
+    nonisolated private static func run(socketPath: String, wire: Wire) {
         var backoff = 0.1
         var startedEngine = false
         while true {
             do {
                 let fd = try openSocket(path: socketPath)
-                defer { close(fd) }
                 backoff = 0.1
                 startedEngine = false
-                try converse(fd: fd, report: report)
+                do {
+                    try converse(fd: fd, wire: wire)
+                } catch {}
+                wire.closed()
+                close(fd)
                 report(.offline("Reconnecting"))
             } catch {
+                wire.closed()
                 if !startedEngine {
                     startedEngine = true
                     startEngine()
@@ -63,10 +85,14 @@ final class EngineClient {
         }
     }
 
-    /// Hello, subscribe to every project, then read events until the socket closes.
-    nonisolated private static func converse(fd: Int32, report: @Sendable (Status) -> Void) throws {
+    nonisolated private static func report(_ status: Status) {
+        Task { @MainActor in EngineClient.shared.status = status }
+    }
+
+    /// Hello, subscribe to every project, then read until the socket closes.
+    nonisolated private static func converse(fd: Int32, wire: Wire) throws {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        try send(fd, ["hello": ["client": "app", "version": version, "protocol": 1]])
+        try write(fd, ["hello": ["client": "app", "version": version, "protocol": 1]])
         let reader = LineReader(fd: fd)
         guard let line = try reader.next(),
               let object = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
@@ -75,12 +101,20 @@ final class EngineClient {
         else { throw EngineError.handshake }
         report(.connected(version: engine))
 
-        try send(fd, ["id": 1, "cmd": "subscribe", "project": "*", "by": "you"])
-        // M1 decodes `state` events into ProjectState here.
-        while try reader.next() != nil {}
+        wire.attach(fd)
+        try write(fd, ["id": 1, "cmd": "subscribe", "project": "*", "by": "you"])
+        while let line = try reader.next() {
+            let data = Data(line)
+            if data.starts(with: Array("{\"event\"".utf8)) {
+                Task { @MainActor in AppModel.shared.handle(eventData: data) }
+            } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let id = object["id"] as? Int {
+                wire.answer(id: id, object)
+            }
+        }
     }
 
-    nonisolated private static func openSocket(path: String) throws -> Int32 {
+    nonisolated static func openSocket(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw EngineError.system(errno) }
         var on: Int32 = 1
@@ -109,13 +143,13 @@ final class EngineClient {
         return fd
     }
 
-    nonisolated private static func send(_ fd: Int32, _ object: [String: Any]) throws {
+    nonisolated static func write(_ fd: Int32, _ object: [String: Any]) throws {
         var data = try JSONSerialization.data(withJSONObject: object)
         data.append(0x0A)
         try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             var offset = 0
             while offset < buffer.count {
-                let written = write(fd, buffer.baseAddress! + offset, buffer.count - offset)
+                let written = Darwin.write(fd, buffer.baseAddress! + offset, buffer.count - offset)
                 guard written > 0 else { throw EngineError.system(errno) }
                 offset += written
             }
@@ -136,6 +170,57 @@ final class EngineClient {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try? process.run()
+    }
+}
+
+/// The open socket and the requests waiting for answers. Used from the reader
+/// thread and the main actor, so everything goes through one lock.
+private final class Wire: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fd: Int32 = -1
+    private var nextID = 100
+    private var waiting: [Int: CheckedContinuation<[String: Any]?, Never>] = [:]
+
+    func attach(_ fd: Int32) {
+        lock.withLock { self.fd = fd }
+    }
+
+    func request(_ body: [String: Any]) async -> [String: Any]? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            guard fd >= 0 else {
+                lock.unlock()
+                continuation.resume(returning: nil)
+                return
+            }
+            let id = nextID
+            nextID += 1
+            waiting[id] = continuation
+            var body = body
+            body["id"] = id
+            let fd = self.fd
+            lock.unlock()
+            do {
+                try EngineClient.write(fd, body)
+            } catch {
+                answer(id: id, nil)
+            }
+        }
+    }
+
+    func answer(id: Int, _ object: [String: Any]?) {
+        let continuation = lock.withLock { waiting.removeValue(forKey: id) }
+        continuation?.resume(returning: object)
+    }
+
+    /// The socket is gone: every waiting request gets no answer.
+    func closed() {
+        let pending: [CheckedContinuation<[String: Any]?, Never>] = lock.withLock {
+            fd = -1
+            defer { waiting.removeAll() }
+            return Array(waiting.values)
+        }
+        pending.forEach { $0.resume(returning: nil) }
     }
 }
 

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Every key, on `?`. Opens and closes instantly: it is a keyboard action.
 struct KeysSheet: View {
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
 
     private typealias Row = (keys: [Key], action: String)
 

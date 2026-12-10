@@ -10,7 +10,7 @@ struct NoteCard: View {
     let composer: ProjectStore.Composer?
     let place: String
 
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
     @State private var draft = ""
     @FocusState private var focused: Bool
 
@@ -71,7 +71,7 @@ struct NoteCard: View {
 
     private var who: String {
         if let note { return note.who }
-        if composer == .handoff { return store.activity?.agent ?? "agent" }
+        if composer == .handoff { return store.activity?.who ?? "agent" }
         return "You"
     }
 

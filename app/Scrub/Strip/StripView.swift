@@ -5,7 +5,7 @@ import SwiftUI
 struct StripView: View {
     static let height: CGFloat = 98
 
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
     @State private var zoomAtPinch: Double?
 
     // Lanes, top to bottom, inside the strip's 4 pt padding.
@@ -148,18 +148,10 @@ struct StripView: View {
             gc.drawLayer { layer in
                 layer.clip(to: shape)
                 layer.fill(shape, with: .color(offline ? .red.opacity(0.35) : Demo.tint(for: clip.source)))
-                // Stand-in filmstrip: one frame-shaped tile after another.
-                let tile = clipsHeight * 16 / 9
-                var x = x0 + 1 - (layout.offset.truncatingRemainder(dividingBy: tile))
-                var i = 0
-                while x < body.maxX {
-                    let shade = Demo.level(source: clip.source, frame: clip.srcIn + i * 131)
-                    layer.fill(Path(CGRect(x: x, y: body.minY, width: tile, height: body.height)),
-                               with: .color(.white.opacity(0.02 + 0.06 * shade)))
-                    layer.fill(Path(CGRect(x: x + tile - 0.5, y: body.minY, width: 0.5, height: body.height)),
-                               with: .color(.black.opacity(0.3)))
-                    x += tile
-                    i += 1
+                if let strip = project.filmstrips?[clip.source] {
+                    drawThumbnails(&layer, strip: strip, body: body, clip: clip, x0: x0, layout: layout, fps: project.fps)
+                } else if store.mode == .demo {
+                    drawStandIn(&layer, body: body, clip: clip, x0: x0, layout: layout)
                 }
             }
             if store.selectedClip == clip.id {
@@ -169,15 +161,18 @@ struct StripView: View {
 
             let wave = CGRect(x: body.minX, y: waveTop, width: body.width, height: waveHeight)
             gc.fill(Path(roundedRect: wave, cornerRadius: 3, style: .continuous), with: .color(.white.opacity(0.035)))
-            var bars = Path()
-            var x = max(wave.minX + 1, 0)
-            while x < min(wave.maxX - 1, size.width) {
-                let frame = clip.srcIn + Int((x - x0) / layout.scale)
-                let height = max(1, (wave.height - 4) * Demo.level(source: clip.source, frame: frame))
-                bars.addRect(CGRect(x: x, y: wave.midY - height / 2, width: 1, height: height))
-                x += 2
+            // Real waveforms arrive with peaks in M2; the demo draws a stand-in.
+            if store.mode == .demo {
+                var bars = Path()
+                var x = max(wave.minX + 1, 0)
+                while x < min(wave.maxX - 1, size.width) {
+                    let frame = clip.srcIn + Int((x - x0) / layout.scale)
+                    let height = max(1, (wave.height - 4) * Demo.level(source: clip.source, frame: frame))
+                    bars.addRect(CGRect(x: x, y: wave.midY - height / 2, width: 1, height: height))
+                    x += 2
+                }
+                gc.fill(bars, with: .color(.white.opacity(clip.isMuted ? 0.13 : 0.5)))
             }
-            gc.fill(bars, with: .color(.white.opacity(clip.isMuted ? 0.13 : 0.5)))
         }
 
         // Selection from I to O.
@@ -234,6 +229,39 @@ struct StripView: View {
         let head = layout.x(store.playhead)
         gc.fill(Path(roundedRect: CGRect(x: head - 0.75, y: notesTop, width: 1.5, height: bottom - notesTop), cornerRadius: 0.75),
                 with: .color(Ink.playhead))
+    }
+}
+
+extension StripView {
+    /// The engine's thumbnails, one per tile width, each from the source time under it.
+    fileprivate func drawThumbnails(_ gc: inout GraphicsContext, strip: FilmstripInfo, body: CGRect, clip: Clip,
+                                    x0: CGFloat, layout: Layout, fps: Fps) {
+        let tile = body.height * CGFloat(strip.tileWidth) / CGFloat(max(strip.tileHeight, 1))
+        var x = body.minX
+        while x < body.maxX {
+            let frame = clip.srcIn + Int((x - x0) / layout.scale)
+            let seconds = Double(frame) * Double(fps.den) / Double(fps.num)
+            if let image = FilmstripCache.shared.tile(strip, seconds: seconds) {
+                gc.draw(Image(decorative: image, scale: 1), in: CGRect(x: x, y: body.minY, width: tile, height: body.height))
+            }
+            x += tile
+        }
+    }
+
+    /// Stand-in filmstrip for the demo: frame-shaped tiles with a little variation.
+    fileprivate func drawStandIn(_ gc: inout GraphicsContext, body: CGRect, clip: Clip, x0: CGFloat, layout: Layout) {
+        let tile = body.height * 16 / 9
+        var x = x0 + 1 - layout.offset.truncatingRemainder(dividingBy: tile)
+        var i = 0
+        while x < body.maxX {
+            let shade = Demo.level(source: clip.source, frame: clip.srcIn + i * 131)
+            gc.fill(Path(CGRect(x: x, y: body.minY, width: tile, height: body.height)),
+                    with: .color(.white.opacity(0.02 + 0.06 * shade)))
+            gc.fill(Path(CGRect(x: x + tile - 0.5, y: body.minY, width: 0.5, height: body.height)),
+                    with: .color(.black.opacity(0.3)))
+            x += tile
+            i += 1
+        }
     }
 }
 

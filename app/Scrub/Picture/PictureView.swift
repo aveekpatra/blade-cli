@@ -1,15 +1,17 @@
 import SwiftUI
 
 /// The picture, letterboxed on black. Click to play or pause.
-/// In M0 the frame is a stand-in; M1 puts PlayerView here.
+/// A live project plays through AVPlayer; the demo draws a stand-in frame.
 struct PictureView: View {
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
 
     var body: some View {
         ZStack {
             Color.black
             if store.project.timeline.isEmpty {
                 emptyState
+            } else if let playback = store.playback {
+                PlayerView(player: playback.player).allowsHitTesting(false)
             } else if let current = store.project.clip(at: store.playhead) {
                 standIn(current.clip)
                     .aspectRatio(CGFloat(store.project.size.width) / CGFloat(max(store.project.size.height, 1)), contentMode: .fit)

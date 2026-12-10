@@ -262,6 +262,16 @@ impl Engine {
         drop(strips);
         state["filmstrips"] = Value::Object(by_source);
         state["path"] = json!(p.path.display().to_string());
+        // Who made the last change, so the app can show what an agent did.
+        if let Some(last) = p.log.last() {
+            state["last"] = json!({
+                "rev": last.rev,
+                "by": last.by,
+                "agent": last.agent,
+                "summary": last.summary,
+                "at": last.at,
+            });
+        }
         let name = p.name().to_string();
         self.emit(
             &name,

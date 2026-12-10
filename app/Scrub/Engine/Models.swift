@@ -127,6 +127,14 @@ struct ProjectState: Codable, Equatable, Sendable {
     var sources: [Source]
     var timeline: [Clip]
     var markers: [Marker]
+    /// Thumbnails by source id, once the engine has made them.
+    var filmstrips: [String: FilmstripInfo]? = nil
+    /// Who made the last change.
+    var last: LastChange? = nil
+    var path: String? = nil
+
+    static let empty = ProjectState(name: "Scrub", fps: Fps(30), size: Size(width: 1920, height: 1080), rev: 0,
+                                    sources: [], timeline: [], markers: [])
 
     var length: Int { timeline.reduce(0) { $0 + $1.length } }
 
@@ -163,4 +171,40 @@ struct ProjectState: Codable, Equatable, Sendable {
     func clip(at frame: Int) -> (start: Int, clip: Clip)? {
         placed.first { $0.start <= frame && frame < $0.start + $0.clip.length }
     }
+}
+
+/// Where a source's thumbnails are in its sprite: left to right, top to bottom.
+struct FilmstripInfo: Codable, Equatable, Sendable {
+    var path: String
+    var interval: Double
+    var tileWidth: Int
+    var tileHeight: Int
+    var cols: Int
+    var count: Int
+
+    enum CodingKeys: String, CodingKey {
+        case path, interval, cols, count
+        case tileWidth = "tile_width"
+        case tileHeight = "tile_height"
+    }
+}
+
+struct LastChange: Codable, Equatable, Sendable {
+    var rev: Int
+    var by: String
+    var agent: String?
+    var summary: String
+    var at: Int
+}
+
+/// One line from the engine that is an event, not an answer. See docs/spec/08-protocol.md.
+struct EngineEvent: Decodable, Sendable {
+    var event: String
+    var project: String?
+    var state: ProjectState?
+    var job: String?
+    var kind: String?
+    var progress: Double?
+    var status: String?
+    var detail: String?
 }

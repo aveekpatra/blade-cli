@@ -3,7 +3,7 @@ import SwiftUI
 /// The whole window: picture, time, strip. Every action is a key.
 /// Layout and keys from docs/spec/09-app.md.
 struct ProjectView: View {
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -24,6 +24,10 @@ struct ProjectView: View {
         .onAppear { focused = true }
         .onChange(of: store.composer) { if store.composer == nil { focused = true } }
         .modifier(KeyHandling())
+        .dropDestination(for: URL.self) { urls, _ in
+            store.addFiles(urls)
+            return true
+        }
         .task(id: store.rate) { await play() }
     }
 
@@ -43,8 +47,12 @@ struct ProjectView: View {
         .frame(height: 32)
     }
 
-    /// Demo playback: moves the playhead at the project rate.
+    /// A live project plays through AVPlayer; the demo walks the playhead itself.
     private func play() async {
+        if let playback = store.playback {
+            playback.setRate(store.rate)
+            return
+        }
         let tick = Duration.seconds(1 / store.fps.value)
         while store.rate != 0, !Task.isCancelled {
             try? await Task.sleep(for: tick)
@@ -57,7 +65,7 @@ struct ProjectView: View {
 /// Single-letter keys live here, not in menu shortcuts, so they never fire
 /// while a note is being typed. Keyboard actions never animate.
 private struct KeyHandling: ViewModifier {
-    @State private var store = ProjectStore.shared
+    @Environment(ProjectStore.self) private var store
 
     func body(content: Content) -> some View {
         content
@@ -75,7 +83,7 @@ private struct KeyHandling: ViewModifier {
                 case "d": if let note = store.noteAtPlayhead { store.toggleDone(note) }
                 case "[": store.jumpToNote(forward: false)
                 case "]": store.jumpToNote(forward: true)
-                case "b": break // Cut at the playhead: a request to the engine, from M1.
+                case "b": store.cutAtPlayhead()
                 default: return .ignored
                 }
                 return .handled
@@ -98,8 +106,12 @@ private struct KeyHandling: ViewModifier {
             }
             .onKeyPress(.delete) {
                 guard store.composer == nil else { return .ignored }
-                // Shift-Delete deletes the note; plain Delete removes footage (M1).
-                if NSEvent.modifierFlags.contains(.shift), let note = store.noteAtPlayhead { store.delete(note) }
+                // Shift-Delete deletes the note; plain Delete removes footage.
+                if NSEvent.modifierFlags.contains(.shift) {
+                    if let note = store.noteAtPlayhead { store.delete(note) }
+                } else {
+                    store.removeSelection()
+                }
                 return .handled
             }
             .onKeyPress(.escape) {
