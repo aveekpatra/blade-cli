@@ -36,7 +36,7 @@ The CLI is a thin client. It turns arguments into one request, sends it to the e
 | `blade version` | CLI and engine versions. |
 | `blade lock [--for 1m]` | Holds the timeline so the person's edits wait. Every command already holds it for a minute; this holds it longer. See [Editing](04-editing.md#one-editor-at-a-time). |
 | `blade unlock` | Gives the timeline back to the person. Run it when a round of work is done. |
-| `blade app [--background \| --quit]` | Brings Blade.app to the front with the project. `--background` keeps it running hidden, so it stays up to date without taking the screen; the person can click its Dock icon any time. `--quit` closes it; the engine and project stay open. Editing never needs the app. |
+| `blade app [--background \| --quit]` | Brings Blade.app to the front with the project. `--background` keeps it running hidden, so it stays up to date without taking the screen; the person can click its Dock icon any time. `--quit` closes it; the engine and project stay open. Editing never needs the app. It opens the Blade.app the CLI sits in, so a development build opens itself, not the installed copy. |
 | `blade serve` | Runs the engine in the foreground. The CLI and the app start it on their own, so this is for debugging. |
 
 ## Projects

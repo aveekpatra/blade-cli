@@ -1,6 +1,6 @@
 //! Where things live. See the table in docs/spec/02-architecture.md.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
@@ -54,19 +54,25 @@ pub fn built() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The Blade.app this binary sits in, as Blade.app/Contents/Helpers/blade,
+/// following links like ~/.local/bin/blade.
+pub fn own_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    exe.ancestors()
+        .nth(3)
+        .filter(|bundle| bundle.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+}
+
 /// Where Blade.app is: the bundle this binary sits in, /Applications,
 /// ~/Applications, or the dev build next to the cargo target folder.
 pub fn app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .ok()?;
-    let mut candidates = Vec::new();
-    // Blade.app/Contents/Helpers/blade
-    if let Some(bundle) = exe.ancestors().nth(3)
-        && bundle.extension().is_some_and(|e| e == "app")
-    {
-        candidates.push(bundle.to_path_buf());
-    }
+    let mut candidates: Vec<PathBuf> = own_bundle().into_iter().collect();
     candidates.push(PathBuf::from("/Applications/Blade.app"));
     candidates.push(home().join("Applications/Blade.app"));
     // target/release/blade -> build/Build/Products/Debug/Blade.app

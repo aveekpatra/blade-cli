@@ -112,8 +112,18 @@ fn app_running() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// `open` the app by bundle id, or from where a build of it sits.
+/// `open` the app this CLI sits in, or else the app by bundle id, or else
+/// from where a build of it sits. Opening by bundle id alone would start
+/// the installed copy while a development build is running.
 fn launch(flags: &[&str]) -> anyhow::Result<()> {
+    if let Some(bundle) = paths::own_bundle() {
+        let status = std::process::Command::new("open")
+            .args(flags)
+            .arg(&bundle)
+            .status()?;
+        anyhow::ensure!(status.success(), "could not open {}", bundle.display());
+        return Ok(());
+    }
     let by_id = std::process::Command::new("open")
         .args(flags)
         .args(["-b", "com.aveekpatra.blade"])
