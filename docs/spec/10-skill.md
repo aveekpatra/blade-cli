@@ -39,7 +39,7 @@ Every skill file is built into the `blade` binary, so the copy inside Blade.app 
 3. Links `~/.local/bin/blade` to the CLI inside the app, and says how to add `~/.local/bin` to the PATH if it is missing.
 4. Runs `blade skill install`, then opens Blade.
 
-`BLADE_VERSION` picks a release, `BLADE_ZIP` installs a zip on disk, and `BLADE_NO_OPEN` skips opening the app. While the repository is private, the script reads releases through the GitHub API with `GITHUB_TOKEN`, or the token of a signed-in `gh`. `make release` builds the zip and `SHA256SUMS` in `dist/`.
+`BLADE_VERSION` picks a release, `BLADE_ZIP` installs a zip on disk, and `BLADE_NO_OPEN` skips opening the app. For a private fork, the script reads releases through the GitHub API with `GITHUB_TOKEN`, or the token of a signed-in `gh`. `make release` builds the zip and `SHA256SUMS` in `dist/`.
 
 ## What the guide teaches
 

@@ -18,7 +18,7 @@ Run it with the script's path under this skill's folder:
 sh ~/.claude/skills/blade/scripts/install.sh
 ```
 
-While the repository is private, the script needs a GitHub token. It uses `gh auth token` when the GitHub CLI is signed in, or `GITHUB_TOKEN` when set.
+The script needs no account. It uses `gh auth token` or `GITHUB_TOKEN` only when they are there, for a private fork.
 
 ## Confirm `blade` is available
 

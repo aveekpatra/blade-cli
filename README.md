@@ -18,11 +18,7 @@ On a Mac with Apple silicon and macOS 26 or later:
 curl -fsSL https://raw.githubusercontent.com/aveekpatra/blade-cli/main/install.sh | sh
 ```
 
-It installs Blade.app, links the `blade` CLI to `~/.local/bin`, and installs the skill for Claude. The download is checked against the release's SHA-256, and the app checks the skill's files each time it starts. While the repository is private, sign in with `gh auth login` first and run:
-
-```bash
-curl -fsSL -H "Authorization: Bearer $(gh auth token)" https://raw.githubusercontent.com/aveekpatra/blade-cli/main/install.sh | sh
-```
+It installs Blade.app, links the `blade` CLI to `~/.local/bin`, and installs the skill for Claude. The download is checked against the release's SHA-256, and the app checks the skill's files each time it starts.
 
 ## How it works
 
