@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use blade_core::analysis::{find_words, reading_times, words};
+use blade_core::analysis::{find_words, latin, reading_times, words};
 use blade_core::protocol::Request;
 use blade_core::time::{Frame, Span, format_range, format_time};
 use blade_core::{Error, Fps, Result};
@@ -188,7 +188,8 @@ enum Step {
 }
 
 /// One source's screen text, ready to lay on the timeline and search:
-/// sure lines only, each split into words once.
+/// sure lines only, with lookalike letters made Latin, each split into
+/// words once.
 struct Screen {
     entries: Vec<(f64, Arc<Lines>)>,
 }
@@ -212,7 +213,7 @@ fn screen(engine: &Engine, project: &str, path: &Path, key: &str) -> Result<Arc<
                 .lines
                 .iter()
                 .filter(|l| l.confidence >= SURE)
-                .map(|l| l.text.clone())
+                .map(|l| latin(&l.text).into_owned())
                 .collect();
             let words = text.iter().map(|l| words(l)).collect();
             (entry.t, Arc::new(Lines { text, words }))

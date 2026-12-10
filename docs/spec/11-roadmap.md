@@ -39,6 +39,7 @@ The smallest version that is worth using.
 - [x] `sheet --scenes`, a storyboard in one command
 - [x] On-device transcript with word times, using Apple's `SpeechAnalyzer`. No model to bundle, nothing leaves the Mac.
 - [x] On-screen text with the Vision framework, read wherever the picture settles after a change, so a screen recording can be searched like a transcript
+- [ ] Read screen text in scripts other than Latin, such as Cyrillic or Greek
 - [x] `blade text`, `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
 - [x] `blade app` to bring the app forward, run it hidden, or quit it
 - [x] One editor at a time: an agent holds the timeline while it works, the person can take over

@@ -124,6 +124,71 @@ pub fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `text` with Cyrillic and Greek letters that look like Latin ones
+/// replaced by the Latin letters. Vision reads Latin text with language
+/// correction off, and then sometimes returns `MCP` with Cyrillic `C` and
+/// `P`, which no search for `mcp` would find. Screen text is read for
+/// Latin-script languages only, so these letters are misreads. Letters
+/// with no Latin twin stay as they are.
+pub fn latin(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.is_ascii() || !text.chars().any(|c| twin(c).is_some()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    std::borrow::Cow::Owned(text.chars().map(|c| twin(c).unwrap_or(c)).collect())
+}
+
+/// The Latin letter a Cyrillic or Greek letter looks the same as.
+fn twin(c: char) -> Option<char> {
+    Some(match c {
+        // Cyrillic capitals
+        '\u{0410}' => 'A',
+        '\u{0412}' => 'B',
+        '\u{0415}' => 'E',
+        '\u{041A}' => 'K',
+        '\u{041C}' => 'M',
+        '\u{041D}' => 'H',
+        '\u{041E}' => 'O',
+        '\u{0420}' => 'P',
+        '\u{0421}' => 'C',
+        '\u{0422}' => 'T',
+        '\u{0423}' => 'Y',
+        '\u{0425}' => 'X',
+        '\u{0405}' => 'S',
+        '\u{0406}' => 'I',
+        '\u{0408}' => 'J',
+        // Cyrillic small letters
+        '\u{0430}' => 'a',
+        '\u{0435}' => 'e',
+        '\u{043E}' => 'o',
+        '\u{0440}' => 'p',
+        '\u{0441}' => 'c',
+        '\u{0443}' => 'y',
+        '\u{0445}' => 'x',
+        '\u{0455}' => 's',
+        '\u{0456}' => 'i',
+        '\u{0458}' => 'j',
+        '\u{04BB}' => 'h',
+        // Greek capitals
+        '\u{0391}' => 'A',
+        '\u{0392}' => 'B',
+        '\u{0395}' => 'E',
+        '\u{0396}' => 'Z',
+        '\u{0397}' => 'H',
+        '\u{0399}' => 'I',
+        '\u{039A}' => 'K',
+        '\u{039C}' => 'M',
+        '\u{039D}' => 'N',
+        '\u{039F}' => 'O',
+        '\u{03A1}' => 'P',
+        '\u{03A4}' => 'T',
+        '\u{03A5}' => 'Y',
+        '\u{03A7}' => 'X',
+        // Greek small letters
+        '\u{03BF}' => 'o',
+        _ => return None,
+    })
+}
+
 /// Where `query`'s words appear in a row in `haystack`, as index ranges
 /// into `haystack`. The last query word may be the start of a longer word,
 /// so `outlook` finds `outlook.live.com` and `consent scr` finds
@@ -147,6 +212,26 @@ pub fn find_words(haystack: &[String], query: &[String]) -> Vec<std::ops::Range<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latin_replaces_lookalike_letters() {
+        // "MCP" with Cyrillic C and P, all-Cyrillic "MCP", and "KB" with a
+        // Cyrillic K, as Vision returned them from a screen recording.
+        assert_eq!(latin("\u{2022} M\u{0421}\u{0420}"), "\u{2022} MCP");
+        assert_eq!(latin("\u{041C}\u{0421}\u{0420}"), "MCP");
+        assert_eq!(latin("13.4 \u{041A}B"), "13.4 KB");
+        assert_eq!(latin("\u{039F}K"), "OK");
+        assert_eq!(find_words(&words(&latin("\u{2022} \u{041C}\u{0421}\u{0420}")), &words("mcp")), vec![0..1]);
+    }
+
+    #[test]
+    fn latin_keeps_other_text() {
+        assert!(matches!(latin("consent screen"), std::borrow::Cow::Borrowed(_)));
+        // Accented Latin letters and letters with no Latin twin stay.
+        assert_eq!(latin("P\u{0159}\u{00ED}li\u{0161}"), "P\u{0159}\u{00ED}li\u{0161}");
+        assert_eq!(latin("\u{0417} \u{0411}"), "\u{0417} \u{0411}");
+        assert_eq!(latin("\u{043F}\u{043E}\u{0434}"), "\u{043F}o\u{0434}");
+    }
 
     fn levels(values: &[f32]) -> Vec<Level> {
         values
