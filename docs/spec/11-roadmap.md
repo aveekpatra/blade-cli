@@ -42,6 +42,7 @@ The smallest version that is worth using.
 - [x] `blade text`, `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
 - [x] `blade app` to bring the app forward, run it hidden, or quit it
 - [x] One editor at a time: an agent holds the timeline while it works, the person can take over
+- [x] Install with one `curl` command, checked by SHA-256; the skill ships like ego-browser's and the app repairs it by SHA-256
 - [ ] Ask which language to transcribe when the Mac's language has no model
 - [ ] Frame-exact copy export without edit lists, by re-encoding only the frames around each cut
 

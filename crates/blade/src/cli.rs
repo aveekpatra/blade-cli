@@ -412,8 +412,16 @@ pub enum Command {
 
 #[derive(Subcommand, Debug, Clone, Copy)]
 pub enum SkillAction {
-    /// Write ~/.claude/skills/blade/SKILL.md.
+    /// Write the skill to ~/.claude/skills/blade, with a SHA-256 per file.
     Install,
+    /// Compare the installed files with the ones built into this binary.
+    Check,
+    /// Put back any file that is missing, changed or out of date.
+    Sync {
+        /// Print nothing when the skill is already right.
+        #[arg(long)]
+        quiet: bool,
+    },
     /// Remove it.
     Uninstall,
 }

@@ -1,0 +1,5 @@
+interface:
+  display_name: "blade"
+  short_description: "Edit video with the user in Blade"
+  brand_color: "#669EFF"
+  default_prompt: "Use $blade to cut, trim and export a video with me."

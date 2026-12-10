@@ -10,6 +10,20 @@ Blade cuts, trims, joins and reorders. It does not do color, effects, titles or 
 
 **Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, finds still stretches and screen changes, reads the text on screen and transcribes speech on this Mac so an agent can search a video like a document, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
 
+## Install
+
+On a Mac with Apple silicon and macOS 26 or later:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/aveekpatra/blade-cli/main/install.sh | sh
+```
+
+It installs Blade.app, links the `blade` CLI to `~/.local/bin`, and installs the skill for Claude. The download is checked against the release's SHA-256, and the app checks the skill's files each time it starts. While the repository is private, sign in with `gh auth login` first and run:
+
+```bash
+curl -fsSL -H "Authorization: Bearer $(gh auth token)" https://raw.githubusercontent.com/aveekpatra/blade-cli/main/install.sh | sh
+```
+
 ## How it works
 
 ```
@@ -33,7 +47,7 @@ blade done m1 --reply "Cut the cough"
 blade wait                             # until you hand it back
 ```
 
-Claude learns the tool from a skill. `blade skill install` writes `~/.claude/skills/blade/SKILL.md`, which tells Claude to run `blade skill` for the guide that matches the installed version.
+Claude learns the tool from a skill, built the way ego-browser's is. Installing Blade writes it to `~/.claude/skills/blade` with a SHA-256 for every file, and Blade.app puts back any file that goes missing, changes or falls out of date. The skill tells Claude to run `blade skill` for the guide that matches the installed version.
 
 ## Build
 

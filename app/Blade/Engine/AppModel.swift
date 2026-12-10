@@ -29,11 +29,26 @@ final class AppModel {
     /// Connects to the engine. If no project shows up quickly, opens an empty
     /// window that takes dropped files.
     func startLive() {
+        DispatchQueue.global(qos: .utility).async { AppModel.syncSkill() }
         EngineClient.shared.start()
         Task {
             try? await Task.sleep(for: .milliseconds(700))
             if windows.isEmpty { show(ProjectStore(mode: .empty, project: .empty)) }
         }
+    }
+
+    /// The skill for Claude ships inside the app's own CLI. Each launch asks
+    /// it to put back any skill file that is missing, changed or out of
+    /// date, compared by SHA-256. See docs/spec/10-skill.md.
+    nonisolated private static func syncSkill() {
+        let cli = Bundle.main.bundleURL.appending(path: "Contents/Helpers/blade")
+        guard FileManager.default.isExecutableFile(atPath: cli.path) else { return }
+        let process = Process()
+        process.executableURL = cli
+        process.arguments = ["skill", "sync", "--quiet"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     func show(_ store: ProjectStore) {

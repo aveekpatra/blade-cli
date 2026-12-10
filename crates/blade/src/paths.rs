@@ -35,8 +35,9 @@ pub fn projects_dir() -> PathBuf {
     home().join("Movies/Blade")
 }
 
-pub fn skill_file() -> PathBuf {
-    home().join(".claude/skills/blade/SKILL.md")
+/// Where the skill for Claude is installed.
+pub fn skill_dir() -> PathBuf {
+    home().join(".claude/skills/blade")
 }
 
 pub fn cli_link() -> PathBuf {

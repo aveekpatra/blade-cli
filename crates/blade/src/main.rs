@@ -41,8 +41,7 @@ fn main() -> ExitCode {
 fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
     match &cli.command {
         Command::Skill { action } => {
-            skill::run(*action)?;
-            return Ok(ExitCode::SUCCESS);
+            return skill::run(*action);
         }
         Command::Serve => {
             engine::serve()?;
@@ -168,20 +167,24 @@ fn doctor() -> ExitCode {
         },
     );
 
-    match skill::installed() {
-        skill::Installed::Current => report(
-            true,
-            format!("skill installed at {}", paths::skill_file().display()),
-        ),
-        skill::Installed::Outdated => report(
-            false,
-            "skill is from another version. Run: blade skill install".into(),
-        ),
-        skill::Installed::Missing => report(
-            false,
-            "skill not installed. Run: blade skill install".into(),
-        ),
-    }
+    let states = skill::check(&paths::skill_dir());
+    let wrong: Vec<String> = states
+        .iter()
+        .filter(|(_, s)| *s != skill::State::Ok)
+        .map(|(name, s)| format!("{name} {s:?}").to_lowercase())
+        .collect();
+    report(
+        wrong.is_empty(),
+        if wrong.is_empty() {
+            format!(
+                "skill at {} matches this build ({} files, SHA-256)",
+                paths::skill_dir().display(),
+                states.len()
+            )
+        } else {
+            format!("skill: {}. Fix: blade skill sync", wrong.join(", "))
+        },
+    );
 
     report(
         true,
