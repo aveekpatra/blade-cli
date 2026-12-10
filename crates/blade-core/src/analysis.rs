@@ -173,11 +173,11 @@ mod tests {
 
     #[test]
     fn words_match_in_order_with_a_partial_last_word() {
-        let line = words("Mail - Aveek Patra - Outlook (outlook.live.com)");
-        assert_eq!(line, ["mail", "aveek", "patra", "outlook", "outlook.live.com"]);
+        let line = words("Mail - Jane Doe - Outlook (outlook.live.com)");
+        assert_eq!(line, ["mail", "jane", "doe", "outlook", "outlook.live.com"]);
         assert_eq!(find_words(&line, &words("Outlook")), vec![3..4, 4..5]);
-        assert_eq!(find_words(&line, &words("aveek pat")), vec![1..3]);
-        assert!(find_words(&line, &words("patra aveek")).is_empty());
+        assert_eq!(find_words(&line, &words("jane do")), vec![1..3]);
+        assert!(find_words(&line, &words("doe jane")).is_empty());
         assert!(find_words(&line, &[]).is_empty());
     }
 

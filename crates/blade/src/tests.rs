@@ -80,7 +80,7 @@ impl MediaBackend for FakeMedia {
                 lines: vec![TextLine {
                     text: match t {
                         t if t < 4.0 => "Google hasn't verified this app",
-                        t if t < 7.5 => "Mail - Aveek Patra - Outlook",
+                        t if t < 7.5 => "Mail - Jane Doe - Outlook",
                         _ => "Select what Aturno can access",
                     }
                     .into(),
@@ -596,7 +596,7 @@ fn text_transcript_and_find() {
     assert_eq!(
         text,
         "0:00.000  Google hasn't verified this app\n\
-         0:07.267  Mail - Aveek Patra - Outlook\n\
+         0:07.267  Mail - Jane Doe - Outlook\n\
          0:08.000  Select what Aturno can access"
     );
 
