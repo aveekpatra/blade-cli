@@ -1,5 +1,9 @@
 //! Everything that touches media goes through `MediaBackend`, so the rest of
 //! Scrub never sees AVFoundation. See docs/spec/07-media.md.
+//!
+//! Times given to a backend are seconds after the source's first video frame
+//! (or first audio sample, for a file with no video). The backend adds the
+//! track's own start time. Rotation stored in the file is always applied.
 
 use std::path::{Path, PathBuf};
 
@@ -13,6 +17,8 @@ pub enum MediaError {
     NotImplemented(&'static str),
     #[error("file not found: {0}")]
     Offline(PathBuf),
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Media(String),
 }
@@ -20,43 +26,81 @@ pub enum MediaError {
 pub type Result<T> = std::result::Result<T, MediaError>;
 
 /// What a file holds, read from its header only.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
-    pub duration_seconds: f64,
+    /// Length in seconds, of the video track if there is one.
+    pub duration: f64,
+    /// Presentation time of the first video frame, in seconds. Usually 0.
+    pub start: f64,
     pub video: Option<Video>,
     pub audio: Option<Audio>,
 }
 
 /// Every video frame's time and whether it is a keyframe, from the sample table.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameIndex {
-    /// Presentation times in seconds, in display order.
+    /// Presentation times in seconds after the first frame, in display order.
     pub times: Vec<f64>,
     /// Indexes into `times` of keyframes.
     pub keyframes: Vec<u32>,
 }
 
 /// One frame to render to a JPEG.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameRequest {
     pub path: PathBuf,
-    /// Seconds after the first video frame.
     pub seconds: f64,
+    /// Output width in pixels. Height follows the picture's shape.
     pub width: u32,
     pub out: PathBuf,
 }
 
+/// One tile of a contact sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetTile {
+    pub path: PathBuf,
+    pub seconds: f64,
+    /// Printed in the label bar under the tile, like `1:02.563  f1875  c4`.
+    pub label: String,
+    /// A marker on this frame, like `m3`, drawn as a colored tag in the corner.
+    pub tag: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SheetRequest {
+    pub tiles: Vec<SheetTile>,
+    pub cols: u32,
+    /// Width of the whole sheet in pixels.
+    pub width: u32,
+    /// Shape of a tile: the project's output size.
+    pub aspect: (u32, u32),
+    pub out: PathBuf,
+}
+
+/// Where a filmstrip's thumbnails are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filmstrip {
+    /// Seconds between thumbnails.
+    pub interval: f64,
+    pub tile_width: u32,
+    pub tile_height: u32,
+    /// Thumbnails, left to right, top to bottom, in a grid this many wide.
+    pub cols: u32,
+    pub count: u32,
+}
+
 /// A piece of a source for an export.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExportPiece {
     pub path: PathBuf,
-    pub start_seconds: f64,
-    pub end_seconds: f64,
+    pub start: f64,
+    pub end: f64,
     pub muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
+    /// Passthrough: no decoding or encoding.
     Copy,
     H264,
     Hevc,
@@ -70,7 +114,14 @@ pub enum Quality {
     Small,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    Mp4,
+    Mov,
+    M4v,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ExportPlan {
     pub pieces: Vec<ExportPiece>,
     pub codec: Codec,
@@ -78,30 +129,37 @@ pub struct ExportPlan {
     pub width: u32,
     pub height: u32,
     pub audio: bool,
-    /// Written as `<out>.partial` first, then renamed.
+    pub container: Container,
+    /// The engine passes `<file>.partial` and renames it when this returns Ok.
     pub out: PathBuf,
 }
 
 pub trait MediaBackend: Send + Sync {
     fn probe(&self, path: &Path) -> Result<Probe>;
     fn frame_index(&self, path: &Path) -> Result<FrameIndex>;
-    fn frames(&self, requests: &[FrameRequest]) -> Result<Vec<PathBuf>>;
-    fn filmstrip(&self, path: &Path, out: &Path) -> Result<()>;
+    /// Writes each request's JPEG. Requests may come from several sources.
+    fn frames(&self, requests: &[FrameRequest]) -> Result<()>;
+    /// Writes one JPEG with tiles in a grid and a label bar under each.
+    fn sheet(&self, request: &SheetRequest) -> Result<()>;
+    /// Writes one JPEG sprite of thumbnails, one per second, 90 px high.
+    fn filmstrip(&self, path: &Path, out: &Path) -> Result<Filmstrip>;
     fn peaks(&self, path: &Path, out: &Path) -> Result<()>;
-    fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32)) -> Result<()>;
+    /// `progress` gets 0..1 and returns false to cancel.
+    fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()>;
 }
 
-/// The backend for this platform. Until M1 it refuses everything.
+/// The backend for this platform.
 pub fn backend() -> Box<dyn MediaBackend> {
     Box::new(Unavailable)
 }
 
 /// Length of a source in project frames, from its duration.
 pub fn frames_for(duration_seconds: f64, fps: scrub_core::Fps) -> Frame {
-    (duration_seconds * fps.as_f64()).floor() as Frame
+    (duration_seconds * fps.as_f64() + 1e-6).floor() as Frame
 }
 
-struct Unavailable;
+/// Refuses everything. Used where no backend exists yet.
+pub struct Unavailable;
 
 impl MediaBackend for Unavailable {
     fn probe(&self, _: &Path) -> Result<Probe> {
@@ -110,16 +168,19 @@ impl MediaBackend for Unavailable {
     fn frame_index(&self, _: &Path) -> Result<FrameIndex> {
         Err(MediaError::NotImplemented("frame index"))
     }
-    fn frames(&self, _: &[FrameRequest]) -> Result<Vec<PathBuf>> {
+    fn frames(&self, _: &[FrameRequest]) -> Result<()> {
         Err(MediaError::NotImplemented("frames"))
     }
-    fn filmstrip(&self, _: &Path, _: &Path) -> Result<()> {
+    fn sheet(&self, _: &SheetRequest) -> Result<()> {
+        Err(MediaError::NotImplemented("sheet"))
+    }
+    fn filmstrip(&self, _: &Path, _: &Path) -> Result<Filmstrip> {
         Err(MediaError::NotImplemented("filmstrip"))
     }
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         Err(MediaError::NotImplemented("peaks"))
     }
-    fn export(&self, _: &ExportPlan, _: &dyn Fn(f32)) -> Result<()> {
+    fn export(&self, _: &ExportPlan, _: &dyn Fn(f32) -> bool) -> Result<()> {
         Err(MediaError::NotImplemented("export"))
     }
 }
