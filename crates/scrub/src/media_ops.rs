@@ -59,7 +59,7 @@ fn footage_at(p: &Project, t: Frame) -> Result<(&Source, Frame, String)> {
     ))
 }
 
-fn check_online(s: &Source) -> Result<PathBuf> {
+pub fn check_online(s: &Source) -> Result<PathBuf> {
     let path = PathBuf::from(&s.path);
     if path.exists() {
         Ok(path)
@@ -200,6 +200,14 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
         let p = shared.lock().unwrap();
         (p.name().to_string(), p.project().sources.clone())
     };
+    crate::motion::warm(
+        engine,
+        sources
+            .iter()
+            .filter(|s| s.video.is_some())
+            .map(|s| (PathBuf::from(&s.path), s.fingerprint.hash.clone()))
+            .collect(),
+    );
     let dir = engine.dirs.cache.join("filmstrips");
     for s in sources.into_iter().filter(|s| s.video.is_some()) {
         let key = s.fingerprint.hash.clone();
@@ -317,14 +325,37 @@ pub fn frame(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
 pub fn sheet(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     let cols = a.u64("cols").unwrap_or(4).clamp(1, 12) as u32;
     let width = a.u64("width").unwrap_or(1600).clamp(200, 8192) as u32;
+    let targets = a.words("target");
+    let target = match targets.as_slice() {
+        [] => return Err(Error::BadArgs("missing `target`".into())),
+        [one] => one.clone(),
+        many => many.join(" "),
+    };
+    // Measuring changes locks the project itself, so it runs first.
+    let scenes = if a.bool("scenes") {
+        let (_, span, found) = crate::motion::scene_times(engine, req, Some(&target), None)?;
+        let mut frames: Vec<Frame> = std::iter::once(span.start)
+            .chain(found.into_iter().map(|(t, _)| t))
+            .collect();
+        frames.dedup();
+        Some(frames)
+    } else {
+        None
+    };
     let shared = engine.pick(req.project.as_deref())?;
-    let target = a.need("target")?.to_string();
     let p = shared.lock().unwrap();
     let project = p.project();
     let fps = project.fps;
     let len = project.timeline.len();
 
-    let frames: Vec<Frame> = if let Some(n) = a.u64("around") {
+    let frames: Vec<Frame> = if let Some(frames) = scenes {
+        frames
+    } else if targets.len() > 1 {
+        targets
+            .iter()
+            .map(|t| time(project, t))
+            .collect::<Result<Vec<_>>>()?
+    } else if let Some(n) = a.u64("around") {
         let t = time(project, &target)?;
         let n = n as Frame;
         ((t - n).max(0)..=(t + n).min(len - 1)).collect()
@@ -370,7 +401,9 @@ pub fn sheet(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         "{}-{}-{}",
         project.name,
         project.rev,
-        simple_hash(&format!("{target}{:?}{cols}{width}", a.0))
+        // The frames, not the arguments: `--scenes` can pick other frames
+        // for the same arguments when detection changes.
+        simple_hash(&format!("{frames:?}{cols}{width}"))
     );
     drop(p);
 

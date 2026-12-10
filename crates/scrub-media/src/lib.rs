@@ -148,6 +148,10 @@ pub trait MediaBackend: Send + Sync {
     fn sheet(&self, request: &SheetRequest) -> Result<()>;
     /// Writes one JPEG sprite of thumbnails, one per second, 90 px high.
     fn filmstrip(&self, path: &Path, out: &Path) -> Result<Filmstrip>;
+    /// Samples the picture every `step` seconds from the start. Entry `i` is
+    /// the share of pixels (0..1) that clearly changed between sample `i`
+    /// and sample `i + 1`.
+    fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>>;
     fn peaks(&self, path: &Path, out: &Path) -> Result<()>;
     /// `progress` gets 0..1 and returns false to cancel.
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()>;
@@ -184,6 +188,9 @@ impl MediaBackend for Unavailable {
     }
     fn filmstrip(&self, _: &Path, _: &Path) -> Result<Filmstrip> {
         Err(MediaError::NotImplemented("filmstrip"))
+    }
+    fn motion(&self, _: &Path, _: f64) -> Result<Vec<f32>> {
+        Err(MediaError::NotImplemented("motion"))
     }
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         Err(MediaError::NotImplemented("peaks"))

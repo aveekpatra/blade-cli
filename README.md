@@ -6,7 +6,7 @@ You watch, scrub and leave comments in the app. The agent reads your comments, l
 
 Scrub cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
 
-**Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
+**Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, finds still stretches and screen changes in footage without sound, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
 
 ## How it works
 
@@ -55,7 +55,7 @@ cargo run -p scrub -- status
 
 ```
 crates/scrub-core   model, time syntax, timeline edits, journal, protocol types
-crates/scrub-media  MediaBackend trait; the AVFoundation backend arrives in M1
+crates/scrub-media  MediaBackend trait and the AVFoundation backend
 crates/scrub        the scrub binary: CLI and engine
 app/                the macOS app (XcodeGen project.yml)
 skill/              SKILL.md for Claude, and the guide `scrub skill` prints

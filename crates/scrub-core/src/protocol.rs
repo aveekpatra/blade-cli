@@ -34,6 +34,11 @@ pub struct EngineInfo {
     pub engine: String,
     pub protocol: u32,
     pub pid: u32,
+    /// When the engine's binary was built, as its file time in Unix
+    /// seconds. A client of the same version with a later binary replaces
+    /// the engine, so a rebuilt CLI never talks to a stale engine.
+    #[serde(default)]
+    pub built: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ Scrub is a video editor. The user works in a macOS app and you work through the 
 
 ## This build
 
-Scrub 0.2 can open footage, cut, look at frames, take notes and export. Not built yet: `audio`, `silence`, `show`, `play`, `say` and `wait` answer `not_implemented`, and the app draws no waveform. Work without them: use `sheet` to look, and tell the user in chat when a round of edits is ready.
+Scrub 0.2 can open footage, cut, look at frames, find still stretches and screen changes, take notes and export. Not built yet: `audio`, `silence`, `show`, `play`, `say` and `wait` answer `not_implemented`, and the app draws no waveform. Work without them: use `still` and `sheet` to look, and tell the user in chat when a round of edits is ready.
 
 ## Start
 
@@ -38,6 +38,11 @@ scrub marker m2 --frames          # one marker, its thread, and a frame or sheet
 scrub sheet 1:00..1:30 --count 12 # 12 frames of a stretch in one image
 scrub sheet m1 --around 8         # every frame from 8 before to 8 after: find the exact cut
 scrub frame 1:02.5 --width 1280   # one frame
+scrub sheet start..end --scenes   # storyboard: one tile per new screen or shot
+scrub sheet 0:12 0:40 1:05        # one tile per time
+scrub still --min 2s              # stretches where the picture barely changes
+scrub scenes                      # big changes: new screen, cut, zoom
+scrub motion --every 5s           # how much the picture changes, per step
 scrub silence --min 0.5s          # pauses, from the audio, no decoding
 scrub audio 0:10..0:20            # loudness per half second, as text
 ```
@@ -45,6 +50,18 @@ scrub audio 0:10..0:20            # loudness per half second, as text
 `frame` and `sheet` print a file path. Open it with your Read tool. A 12-tile sheet costs about 2,500 tokens and a single frame about 700, so prefer one sheet over many frames.
 
 Each tile is labeled with its time, frame number and clip id. Copy those straight into your next command.
+
+## Screen recordings
+
+Most of a screen recording is waiting: a page loading, someone typing slowly, an app thinking. `still` finds those stretches from the picture alone, so sound does not matter.
+
+```bash
+scrub sheet start..end --scenes            # what happens, in one image
+scrub still --keep 1.5s                    # the waits, each shrunk by 1.5 s
+scrub delete "$(scrub still --keep 1.5s --ranges)" --dry-run
+```
+
+`--keep` leaves part of each wait so the cut reads as a pause, not a jump. Check the storyboard before you delete: a still stretch can also be a result the viewer needs time to read. Raise `--below` (default 0.5%) if streaming text or a spinner keeps breaking up the waits.
 
 ## Edit
 

@@ -5,6 +5,7 @@ mod client;
 mod commands;
 mod engine;
 mod media_ops;
+mod motion;
 mod output;
 mod paths;
 mod project;

@@ -43,6 +43,14 @@ One thumbnail per second of source, 90 px high, taken with half a second of tole
 
 The audio track is decoded once with `AVAssetReader` to 32-bit float and mixed to mono. For every 256 samples the engine stores the minimum and maximum as signed bytes. At 48 kHz that is 188 pairs per second, about 1.3 MB per hour. Zoomed-out views read merged levels of 4x, 16x and 64x that are stored next to it. `scrub audio` and `scrub silence` read the same peaks, so they decode nothing.
 
+## Picture changes
+
+`motion`, `still` and `scenes` read one list of numbers per source. The engine samples the picture every 0.25 s, with just under half a step of tolerance so the generator can use a cheaper nearby frame. Each sample is drawn 192 px wide in 8-bit gray. The number for each pair of neighboring samples is the share of pixels whose gray level moved by more than 24 of 255.
+
+On a screen recording a moving pointer or a few typed letters stay under 0.5%, a new line of text is a few percent, and a new screen or a zoom is well over 20%. Those are the defaults for `still` and `scenes`.
+
+The list is measured in the background when a project opens and cached by the source's fingerprint, about 120 KB per hour. Laying it on the timeline maps each clip's source range to sample steps, so a cut is never smoothed over: a still stretch ends at every clip edge where the footage does not carry on.
+
 ## Playback in the app
 
 The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
@@ -74,6 +82,8 @@ These are acceptance tests. Measure on an M1 MacBook Air with 1080p H.264 and 4K
 | `frame`, cached | under 10 ms |
 | `sheet` with 12 tiles from one source | under 400 ms |
 | Filmstrip and peaks for one hour of footage | under 30 s, in the background |
+| Picture changes for one hour of footage | under 90 s, in the background |
+| `still` or `scenes` once measured | under 15 ms |
 | Copy export | disk speed |
 | H.264 export at 1080p | at least 8x real time |
 | App timeline redraw | under 4 ms |

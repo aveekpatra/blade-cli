@@ -42,3 +42,13 @@ pub fn skill_file() -> PathBuf {
 pub fn cli_link() -> PathBuf {
     home().join(".local/bin/scrub")
 }
+
+/// This binary's file time in Unix seconds, or 0 if it cannot be read.
+pub fn built() -> u64 {
+    std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}

@@ -101,6 +101,9 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "relink" => relink(engine, req, &a),
         "frame" => media_ops::frame(engine, req, &a),
         "sheet" => media_ops::sheet(engine, req, &a),
+        "motion" => crate::motion::motion(engine, req, &a),
+        "still" => crate::motion::still(engine, req, &a),
+        "scenes" => crate::motion::scenes(engine, req, &a),
         "export" => media_ops::export(engine, req, &a),
         "jobs" => jobs(engine),
         "cancel" => {
@@ -144,6 +147,15 @@ impl Args<'_> {
             Some(Value::String(s)) => vec![s.clone()],
             _ => Vec::new(),
         }
+    }
+    /// A list of times or ranges. Neither ever holds a space, so each item
+    /// is also split on spaces: `delete "$(scrub still --ranges)"` works in
+    /// shells that do not split words, like zsh.
+    pub fn words(&self, key: &str) -> Vec<String> {
+        self.list(key)
+            .iter()
+            .flat_map(|item| item.split_whitespace().map(String::from).collect::<Vec<_>>())
+            .collect()
     }
     pub fn u64(&self, key: &str) -> Option<u64> {
         self.0.get(key)?.as_u64()
@@ -281,7 +293,7 @@ fn agent(req: &Request) -> Option<String> {
 /// Turns one edit command, or one item of an `apply` batch, into an op.
 fn build_edit(cmd: &str, a: &Args, p: &Project) -> Result<Op> {
     let spans = |key: &str| -> Result<Vec<Span>> {
-        let texts = a.list(key);
+        let texts = a.words(key);
         if texts.is_empty() {
             return Err(Error::BadArgs(format!("`{cmd}` needs at least one range")));
         }
@@ -290,7 +302,7 @@ fn build_edit(cmd: &str, a: &Args, p: &Project) -> Result<Op> {
     Ok(match cmd {
         "split" => Op::Split {
             at: a
-                .list("times")
+                .words("times")
                 .iter()
                 .map(|t| time(p, t))
                 .collect::<Result<_>>()?,

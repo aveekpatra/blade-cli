@@ -1,6 +1,7 @@
 //! Scrub's model and editing logic. No media and no platform code, so all of
 //! it can be tested on any machine. The spec lives in `docs/spec`.
 
+pub mod analysis;
 pub mod edit;
 pub mod error;
 pub mod journal;

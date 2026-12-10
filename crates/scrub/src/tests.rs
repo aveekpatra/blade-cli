@@ -54,6 +54,18 @@ impl MediaBackend for FakeMedia {
         fs::write(&request.out, format!("{} tiles", request.tiles.len())).unwrap();
         Ok(())
     }
+    fn motion(&self, _: &Path, step: f64) -> scrub_media::Result<Vec<f32>> {
+        // Ten seconds: still for four, a new screen, still again, a zoom.
+        let count = (10.0 / step) as usize;
+        Ok((0..count.saturating_sub(1))
+            .map(|i| match i as f64 * step {
+                t if (4.0..4.25).contains(&t) => 0.6,
+                t if (7.0..8.0).contains(&t) => 0.3,
+                t if (4.25..7.0).contains(&t) => 0.02,
+                _ => 0.0,
+            })
+            .collect())
+    }
     fn filmstrip(&self, _: &Path, out: &Path) -> scrub_media::Result<Filmstrip> {
         fs::write(out, "strip").unwrap();
         Ok(Filmstrip {
@@ -392,4 +404,50 @@ fn request(cmd: &str, args: Value) -> Request {
         dry_run: false,
         args,
     }
+}
+
+#[test]
+fn still_and_scenes_find_waits_and_changes() {
+    // FakeMedia: each 10 s file is still for 4 s, changes a lot at 4 s,
+    // moves a little until 7 s, zooms until 8 s, then is still.
+    let rig = Rig::new("motion");
+    rig.ok("new", json!({ "name": "screen", "fps": "30" }));
+    rig.ok(
+        "add",
+        json!({ "files": [rig.file("a.mov"), rig.file("b.mov")] }),
+    );
+
+    let ranges = rig.ok("still", json!({ "ranges": true }));
+    assert_eq!(
+        ranges,
+        "0:00.000..0:04.000 0:08.000..0:10.000 0:10.000..0:14.000 0:18.000..0:20.000",
+        "a still stretch never runs across the cut between the files"
+    );
+    let kept = rig.ok("still", json!({ "ranges": true, "keep": "1s", "min": "3s" }));
+    assert_eq!(kept, "0:00.500..0:03.500 0:10.500..0:13.500");
+    assert_eq!(
+        rig.ok("still", json!({ "below": "5%", "min": "2.5s" })).lines().count(),
+        5,
+        "at 5% the small movement from 4.25 s to 7 s is still too: a header and four stretches"
+    );
+    assert_eq!(rig.code("still", json!({ "below": "lots" })), "bad_args");
+
+    let scenes = rig.send("scenes", json!({}));
+    let frames: Vec<i64> = scenes.result.unwrap()["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["frame"].as_i64().unwrap())
+        .collect();
+    assert_eq!(frames, vec![128, 240, 428, 540]);
+
+    let sheet = rig.send("sheet", json!({ "target": ["0..20"], "scenes": true }));
+    assert_eq!(sheet.result.unwrap()["frames"], json!([0, 128, 240, 428, 540]));
+    let times = rig.send("sheet", json!({ "target": ["1", "2 3"] }));
+    assert_eq!(times.result.unwrap()["frames"], json!([30, 60, 90]));
+
+    // One argument with every range in it, as zsh passes "$(...)".
+    rig.ok("delete", json!({ "ranges": [ranges] }));
+    assert_eq!(rig.length(), 600 - 360);
+    assert!(rig.ok("motion", json!({ "every": "2s" })).lines().count() >= 4);
 }

@@ -64,9 +64,13 @@ jobs     filmstrip s3 62%
 | `scrub timeline [range]` | Clips in order. Alias `ls`. |
 | `scrub sources` | Imported files: codec, size, rate, length, status. |
 | `scrub frame <time> [--width 960] [--source <id>] [--out <file>]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. |
-| `scrub sheet <range or time> [--count 12 \| --every <time> \| --around <n>] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. |
+| `scrub sheet <range or time> [--count 12 \| --every <time> \| --around <n> \| --scenes] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. With `--scenes`, one tile for the range's first frame and one after each big change, as `scenes` finds them: a storyboard in one command. |
+| `scrub sheet <time> <time>...` | One tile per time. |
 | `scrub audio <range> [--step 0.5s]` | Loudness in dBFS per step, as text. |
 | `scrub silence [range] [--below -40] [--min 0.5s] [--ranges]` | Stretches quieter than `--below` dBFS for at least `--min`. With `--ranges`, prints them on one line, ready for `delete`. |
+| `scrub motion [range] [--every 1s]` | How much the picture changes: the largest change in each step, as a share of pixels, with a bar. |
+| `scrub still [range] [--below 0.5%] [--min 2s] [--keep 0s] [--ranges]` | Stretches where the picture changes less than `--below` for at least `--min`: waits in a screen recording, a shot held too long. `--keep` leaves that much of each stretch, half at each end, so a delete leaves a short pause instead of a jump. With `--ranges`, prints them on one line, ready for `delete`. |
+| `scrub scenes [range] [--above 20%] [--times]` | Big changes of picture: a new screen, a cut, a zoom. Prints the first frame after each one settles. With `--times`, prints the times on one line, ready for `sheet`. |
 | `scrub log [--since <rev>] [--limit 20]` | History: revision, who, when, what. |
 
 ```

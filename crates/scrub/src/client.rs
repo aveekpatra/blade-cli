@@ -44,7 +44,7 @@ pub fn connect_existing() -> Result<Connection> {
 }
 
 /// Connects to the engine, starting it if it is not running, and replacing
-/// it if it is older than this binary.
+/// it if it is an older version, or the same version from an older build.
 pub fn connect() -> Result<Connection> {
     let connection = match connect_existing() {
         Ok(connection) => connection,
@@ -53,12 +53,30 @@ pub fn connect() -> Result<Connection> {
             wait_for_engine()?
         }
     };
-    if is_newer(VERSION, &connection.engine.engine) {
+    let info = &connection.engine;
+    let rebuilt = info.engine == VERSION && paths::built() > info.built;
+    if is_newer(VERSION, &info.engine) || rebuilt {
         let mut old = connection;
+        // The new engine opens the same projects, so the agent's next
+        // command finds them where it left them.
+        let open: Vec<String> = old
+            .request(&request(0, "projects", Value::Null))
+            .ok()
+            .and_then(|r| r.result)
+            .and_then(|r| r.get("open").cloned())
+            .and_then(|o| o.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| p.get("path")?.as_str().map(String::from))
+            .collect();
         let _ = old.request(&request(0, "quit", Value::Null));
         wait_for_exit()?;
         start_engine()?;
-        return wait_for_engine();
+        let mut fresh = wait_for_engine()?;
+        if !open.is_empty() {
+            let _ = fresh.request(&request(0, "open", json!({ "paths": open })));
+        }
+        return Ok(fresh);
     }
     Ok(connection)
 }

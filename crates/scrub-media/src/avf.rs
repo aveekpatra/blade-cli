@@ -9,6 +9,7 @@
 mod decode;
 mod draw;
 mod export;
+mod motion;
 mod probe;
 mod source;
 
@@ -43,6 +44,10 @@ impl MediaBackend for Avf {
 
     fn filmstrip(&self, path: &Path, out: &Path) -> Result<Filmstrip> {
         autoreleasepool(|_| draw::filmstrip(path, out))
+    }
+
+    fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>> {
+        motion::motion(path, step)
     }
 
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {

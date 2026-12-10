@@ -109,17 +109,22 @@ pub enum Command {
     },
     /// Render many labeled frames into one image and print its path.
     Sheet {
-        /// A range, or a time with --around.
-        target: String,
+        /// A range, a time with --around, or several times, one tile each.
+        #[arg(required = true, num_args = 1..)]
+        target: Vec<String>,
         /// Frames spread evenly over the range. Default 12.
-        #[arg(long, conflicts_with_all = ["every", "around"])]
+        #[arg(long, conflicts_with_all = ["every", "around", "scenes"])]
         count: Option<u32>,
         /// A frame every this long, like 2s or 10f.
-        #[arg(long, conflicts_with = "around")]
+        #[arg(long, conflicts_with_all = ["around", "scenes"])]
         every: Option<String>,
         /// Every frame from N before the time to N after it.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "scenes")]
         around: Option<u32>,
+        /// The range's first frame, then one after each big change, as
+        /// `scrub scenes` finds them.
+        #[arg(long)]
+        scenes: bool,
         /// Tiles per row. Default 4.
         #[arg(long)]
         cols: Option<u32>,
@@ -148,6 +153,40 @@ pub enum Command {
         /// Print the stretches on one line, ready for `scrub delete`.
         #[arg(long)]
         ranges: bool,
+    },
+    /// How much the picture changes, the largest change in each step.
+    Motion {
+        range: Option<String>,
+        /// Default 1s.
+        #[arg(long)]
+        every: Option<String>,
+    },
+    /// Stretches where the picture barely changes: waits in a screen
+    /// recording, a shot held too long.
+    Still {
+        range: Option<String>,
+        /// Largest change that still counts as still. Default 0.5%.
+        #[arg(long)]
+        below: Option<String>,
+        /// Shortest stretch to report. Default 2s.
+        #[arg(long)]
+        min: Option<String>,
+        /// Leave this much of each stretch, half at each end. Default 0.
+        #[arg(long)]
+        keep: Option<String>,
+        /// Print the stretches on one line, ready for `scrub delete`.
+        #[arg(long)]
+        ranges: bool,
+    },
+    /// Big changes of picture: a new screen, a new shot, a zoom.
+    Scenes {
+        range: Option<String>,
+        /// Smallest change to report. Default 20%.
+        #[arg(long)]
+        above: Option<String>,
+        /// Print the times on one line, ready for `scrub sheet`.
+        #[arg(long)]
+        times: bool,
     },
     /// History: revision, who, when, what.
     Log {

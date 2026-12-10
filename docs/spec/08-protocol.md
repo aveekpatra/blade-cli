@@ -8,10 +8,10 @@ The first message on every connection:
 
 ```
 -> {"hello": {"client": "cli", "version": "0.1.0", "protocol": 1}}
-<- {"hello": {"engine": "0.1.0", "protocol": 1, "pid": 4120}}
+<- {"hello": {"engine": "0.1.0", "protocol": 1, "pid": 4120, "built": 1765400000}}
 ```
 
-If the protocol numbers differ, the engine closes the connection. If the client's version is newer than the engine's, the client sends `{"id": 0, "cmd": "quit"}` and starts its own engine. The engine finishes any running export before it quits.
+If the protocol numbers differ, the engine closes the connection. If the client's version is newer than the engine's, or the versions match and the client's binary is newer than `built` (the engine binary's file time), the client asks for the open projects, sends `{"id": 0, "cmd": "quit"}`, starts its own engine and opens the same projects in it. The engine finishes any running export before it quits.
 
 ## Request
 

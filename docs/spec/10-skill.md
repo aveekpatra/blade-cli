@@ -22,7 +22,7 @@ The guide ends with the line `[scrub:skill] end of guide`. If Claude does not se
 1. Start with `scrub status`. If several projects are open, pass `-p` on every call.
 2. Read the person's markers with `scrub markers` before changing anything. They are instructions.
 3. Look before cutting. Use `scrub sheet <range> --count 12` to get the shape of a stretch, then `scrub sheet <time> --around 8` to find the exact frame. Read the image with the Read tool.
-4. For talking-head footage, `scrub silence` and `scrub audio` find pauses without decoding any video.
+4. For talking-head footage, `scrub silence` and `scrub audio` find pauses without decoding any video. For screen recordings and other footage without useful sound, `scrub still` finds the waits and `scrub sheet <range> --scenes` shows each new screen in one image.
 5. Put several cuts in one command. `scrub delete a..b c..d e..f` reads all ranges against the same timeline, so there is nothing to adjust between cuts.
 6. Pass `--if-rev` with the rev from your last read when the person might be editing at the same time.
 7. Use `--dry-run` when unsure what a range covers.

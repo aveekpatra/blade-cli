@@ -14,13 +14,13 @@
 
 The smallest version that is worth using.
 
-- [ ] Projects on disk: open, journal, snapshot, lock, recovery
-- [ ] Every edit from [Editing](04-editing.md), undo, redo, restore, batches
-- [ ] Probe and frame index through AVFoundation
-- [ ] `frame` and `sheet`
-- [ ] Markers and threads
-- [ ] Copy export, and H.264 export
-- [ ] App: connect to the engine, picture with playback, timeline with filmstrips, notes, keys
+- [x] Projects on disk: open, journal, snapshot, lock, recovery
+- [x] Every edit from [Editing](04-editing.md), undo, redo, restore, batches
+- [x] Probe and frame index through AVFoundation
+- [x] `frame` and `sheet`
+- [x] Markers and threads
+- [x] Copy export, and H.264 export
+- [x] App: connect to the engine, picture with playback, timeline with filmstrips, notes, keys
 - [ ] Speed targets measured in a benchmark that runs in CI
 
 ## M2: listen
@@ -28,12 +28,15 @@ The smallest version that is worth using.
 - [ ] Waveform peaks, waveform in the timeline
 - [ ] `audio` and `silence`
 - [ ] `wait`, `show`, `play`, `say`, and handing back with Cmd-Return
-- [ ] `relink`, offline sources
-- [ ] HEVC and ProRes export, quality presets
+- [x] `relink`, offline sources
+- [ ] HEVC and ProRes export, quality presets. Refuse ProRes into mp4 before starting.
+- [ ] H.264 export at 8x real time. A 4-minute 1612x1080 60 fps screen recording took 65 s (3.8x) and came out at 234 MB against 54 MB for the copy.
 
 ## M3: find
 
-- [ ] Shot change detection, `scrub scenes`
+- [x] Shot change detection, `scrub scenes`
+- [x] `motion` and `still`, so screen recordings can be cut without sound
+- [x] `sheet --scenes`, a storyboard in one command
 - [ ] On-device transcript with word times, using Apple's speech framework
 - [ ] `scrub transcript` and `scrub find "<words>"`, so the agent can cut by what was said
 - [ ] Frame-exact copy export without edit lists, by re-encoding only the frames around each cut

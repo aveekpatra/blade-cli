@@ -13,6 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+/// The binary's file time when the engine started; read once, because the
+/// file may be replaced by a newer build while the engine runs.
+static BUILT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
 use scrub_core::protocol::{ClientHello, EngineHello, EngineInfo, PROTOCOL, Request, Response};
 use scrub_core::{Error, Result};
 use scrub_media::MediaBackend;
@@ -319,6 +323,7 @@ impl Engine {
 }
 
 pub fn serve() -> anyhow::Result<()> {
+    BUILT.get_or_init(paths::built);
     let socket = paths::socket();
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -403,6 +408,7 @@ fn connection(stream: UnixStream, engine: Arc<Engine>) -> anyhow::Result<()> {
         engine: VERSION.into(),
         protocol: PROTOCOL,
         pid: std::process::id(),
+        built: *BUILT.get_or_init(paths::built),
     };
     write_line(&writer, &serde_json::to_value(EngineHello { hello: info })?)?;
 
