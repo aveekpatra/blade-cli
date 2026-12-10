@@ -70,6 +70,13 @@ One window per project.
 
 The timeline fits the whole project by default. Cmd-Plus, Cmd-Minus and Shift-Z zoom in, out and back to fit. When zoomed in, it scrolls to keep the playhead in view.
 
+How it stays fast at 1,000 clips:
+
+- Clip starts, each source's clips sorted by source frame, and every note's place are worked out once per state, not per frame. Lookups are binary searches.
+- The timeline is two layers. The clips and notes redraw only when the project, zoom, width, selection or the shown note change, or while zoomed in and scrolling. The playhead, the pointer's mark and the agent's cut flash sit on a light layer that redraws every frame.
+- Only clips on screen are drawn. A clip narrower than 4 pt is drawn as its plain color, without thumbnails.
+- Filmstrip sprites are decoded off the main thread. A clip shows its plain color until its sprite is ready. Decoded sprites and thumbnails are kept up to a limit and the least recently used go first.
+
 ## Notes
 
 Markers are called notes in the app. The person thinks "leave a note here", not "add a marker".
@@ -145,6 +152,7 @@ The picture panel says "Drop videos here", and under it, dimmer, `blade open <fi
 
 - On launch the app connects to the engine socket, starting `Contents/Helpers/blade serve` if needed, and subscribes to all projects.
 - Every edit is a request. The app does not change its own copy of the project; it waits for the `state` event. Over a local socket that takes a few milliseconds, below what a person notices.
+- Events are decoded on the socket's thread, not the main thread. When several `state` events for one project are waiting, the app applies only the latest; other events keep their order.
 - While a clip or an edge is being dragged, the app draws the drag itself and sends one request when the mouse goes up.
 - If the socket closes, the title bar says "Reconnecting" and the app restarts the engine, waiting 100 ms at first and up to 2 s. Playback keeps going from the last composition.
 
@@ -162,6 +170,7 @@ Debug builds read these environment variables, like LexyOS:
 
 - `BLADE_DEMO=1` loads a built-in demo project and skips the engine.
 - `BLADE_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
-- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection.
+- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips and 100 notes. States combine with commas, like `big,playing`.
+- `BLADE_TIMING=1` prints how long each timeline draw takes to stderr, in all builds: `clips` for the clip layer, `marks` for the playhead layer.
 
 An agent uses these to look at UI changes without clicking through the app.

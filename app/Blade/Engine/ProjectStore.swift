@@ -16,7 +16,11 @@ final class ProjectStore {
     }
 
     let mode: Mode
-    var project: ProjectState
+    var project: ProjectState {
+        didSet { index = TimelineIndex(project) }
+    }
+    /// Clip starts and note spans for `project`, kept in step with it.
+    private(set) var index: TimelineIndex
     var playhead = 0
     /// 0 is paused. 1 plays forward, -1 backward, 2 and 4 faster (J and L).
     var rate = 0
@@ -52,9 +56,11 @@ final class ProjectStore {
         var holder: Holder
         var agent: String
         var doing: String
-        var until: Date
         var id = UUID()
     }
+    /// When the lock lapses on its own. Not observed: it moves with every
+    /// state while an agent works, and nothing on screen shows it.
+    @ObservationIgnored private var lockUntil = Date.distantPast
 
     var agentHolds: Bool { lock?.holder == .agent }
 
@@ -124,6 +130,7 @@ final class ProjectStore {
     init(mode: Mode, project: ProjectState) {
         self.mode = mode
         self.project = project
+        self.index = TimelineIndex(project)
         if case .live = mode {
             let playback = Playback(store: self)
             self.playback = playback
@@ -146,8 +153,12 @@ final class ProjectStore {
 
     /// The note under the playhead. Open notes win over done ones.
     var noteAtPlayhead: Marker? {
-        let here = project.markers.filter { project.span(of: $0)?.contains(playhead) ?? false }
-        return here.first(where: \.isOpen) ?? here.first
+        var first: Marker?
+        for (note, span) in zip(project.markers, index.spans) where span?.contains(playhead) ?? false {
+            if note.isOpen { return note }
+            if first == nil { first = note }
+        }
+        return first
     }
 
     /// The note whose card shows: the one under the pointer, else the one under the playhead.
@@ -163,12 +174,12 @@ final class ProjectStore {
     /// shows in the title bar and its new cuts flash.
     func apply(_ next: ProjectState) {
         let old = project
-        let anchor = footage(at: playhead, in: old)
+        let anchor = footage(at: playhead, in: index)
         project = next
-        if let anchor, let moved = next.position(of: anchor) {
+        if let anchor, let moved = index.position(of: anchor) {
             playhead = moved
         } else {
-            playhead = min(playhead, max(next.length - 1, 0))
+            playhead = min(playhead, max(index.length - 1, 0))
         }
         if let last = next.last, last.rev != old.last?.rev, last.by == "agent" {
             show(Activity(who: last.agent ?? "agent", text: last.summary))
@@ -200,15 +211,16 @@ final class ProjectStore {
         }
     }
 
-    private func footage(at frame: Int, in state: ProjectState) -> Anchor? {
-        guard let (start, clip) = state.clip(at: frame) else { return nil }
+    private func footage(at frame: Int, in index: TimelineIndex) -> Anchor? {
+        guard let (start, clip) = index.clip(at: frame) else { return nil }
         return Anchor(source: clip.source, frame: clip.srcIn + frame - start)
     }
 
     /// Cut points in `next` that were not in `old`, as timeline frames.
     private func newCuts(from old: ProjectState, to next: ProjectState) -> [Int] {
         func cuts(_ state: ProjectState) -> [(key: String, at: Int)] {
-            zip(state.placed, state.placed.dropFirst()).map { left, right in
+            let placed = state.placed
+            return zip(placed, placed.dropFirst()).map { left, right in
                 ("\(left.clip.source):\(left.clip.srcOut)|\(right.clip.source):\(right.clip.srcIn)", right.start)
             }
         }
@@ -222,22 +234,41 @@ final class ProjectStore {
     /// lapses, so a timer clears it at `expires_in`. The agent frame fades
     /// in and out, except right after the person's own Take Over or Hand Back.
     func setLock(_ info: LockInfo?) {
-        let next = info.map { info in
+        let until = Date().addingTimeInterval(info?.expiresIn ?? 60)
+        var next = info.map { info in
             Lock(holder: info.holder == "person" ? .person : .agent,
                  agent: info.agent ?? "agent",
-                 doing: info.doing ?? "",
-                 until: Date().addingTimeInterval(info.expiresIn ?? 60))
+                 doing: info.doing ?? "")
         }
+        // Every state carries the lock. The same holder keeps its lock and
+        // timer; only its end moves, which nothing on screen shows.
+        if let current = lock, let new = next, new.holder == current.holder, new.agent == current.agent {
+            next?.id = current.id
+            lockUntil = until
+            if next != current { withTransaction(Transaction(animation: nil)) { lock = next } }
+            return
+        }
+        if next == nil, lock == nil { return }
         let animate = Date().timeIntervalSince(localLockChange) > 1
             && (lock?.holder == .agent) != (next?.holder == .agent)
         var transaction = Transaction(animation: animate ? .easeOut(duration: 0.2) : nil)
         transaction.disablesAnimations = !animate
         withTransaction(transaction) { lock = next }
-        guard let next else { return }
+        if let next { hold(next, until: until) }
+    }
+
+    /// Clears the lock at `lockUntil`, which a newer state may move later.
+    private func hold(_ lock: Lock, until: Date) {
+        lockUntil = until
+        let id = lock.id
         Task {
-            try? await Task.sleep(for: .seconds(max(next.until.timeIntervalSinceNow, 0)))
-            if self.lock?.id == next.id {
-                withAnimation(.easeOut(duration: 0.2)) { self.lock = nil }
+            while self.lock?.id == id {
+                let wait = self.lockUntil.timeIntervalSinceNow
+                if wait <= 0 {
+                    withAnimation(.easeOut(duration: 0.2)) { self.lock = nil }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(wait))
             }
         }
     }
@@ -247,7 +278,9 @@ final class ProjectStore {
     func takeOver() {
         guard agentHolds else { return }
         localLockChange = Date()
-        lock = Lock(holder: .person, agent: lock?.agent ?? "agent", doing: "", until: Date().addingTimeInterval(60))
+        let mine = Lock(holder: .person, agent: lock?.agent ?? "agent", doing: "")
+        lock = mine
+        hold(mine, until: Date().addingTimeInterval(60))
         lockHint = nil
         sendLock("takeover")
     }
@@ -300,13 +333,14 @@ final class ProjectStore {
     // MARK: Moving around
 
     func seek(_ frame: Int) {
-        playhead = min(max(frame, 0), max(project.length - 1, 0))
+        playhead = min(max(frame, 0), max(index.length - 1, 0))
         playback?.seek(frame: playhead)
     }
 
     /// The player moved on its own while playing.
     func playerMoved(to frame: Int) {
-        playhead = min(max(frame, 0), max(project.length - 1, 0))
+        let frame = min(max(frame, 0), max(index.length - 1, 0))
+        if frame != playhead { playhead = frame }
     }
 
     func step(_ frames: Int) {
@@ -323,13 +357,13 @@ final class ProjectStore {
     }
 
     func jumpToCut(forward: Bool) {
-        let cuts = project.placed.map(\.start) + [max(project.length - 1, 0)]
+        let cuts = index.starts + [max(index.length - 1, 0)]
         let target = forward ? cuts.first { $0 > playhead } : cuts.last { $0 < playhead }
         if let target { rate = 0; seek(target) }
     }
 
     func jumpToNote(forward: Bool) {
-        let starts = project.markers.filter(\.isOpen).compactMap { project.span(of: $0)?.lowerBound }.sorted()
+        let starts = zip(project.markers, index.spans).compactMap { note, span in note.isOpen ? span?.lowerBound : nil }.sorted()
         let target = forward ? starts.first { $0 > playhead } : starts.last { $0 < playhead }
         if let target { rate = 0; seek(target) }
     }
@@ -347,7 +381,7 @@ final class ProjectStore {
     }
 
     func selectClipUnderPlayhead() {
-        selectedClip = project.clip(at: playhead)?.clip.id
+        selectedClip = index.clip(at: playhead)?.clip.id
     }
 
     /// Escape closes the innermost thing that is open.
@@ -441,8 +475,8 @@ final class ProjectStore {
 
     private func addLocalNote(_ text: String) {
         let range = selection ?? playhead..<(playhead + 1)
-        guard let first = footage(at: range.lowerBound, in: project),
-              let last = footage(at: range.upperBound - 1, in: project) else { return }
+        guard let first = footage(at: range.lowerBound, in: index),
+              let last = footage(at: range.upperBound - 1, in: index) else { return }
         let next = (project.markers.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
         project.markers.append(Marker(id: "m\(next)", at: first, last: range.count > 1 ? last : nil, text: text,
                                       by: "you", agent: nil, status: "open", thread: nil, rev: project.rev, seen: range.lowerBound))
@@ -492,10 +526,17 @@ final class ProjectStore {
     #if DEBUG
     /// BLADE_STATE sets up a state for snapshots. See docs/spec/09-app.md.
     func applyDebugState() {
+        // Several states can be combined with commas, like `big,playing`.
+        let states = (ProcessInfo.processInfo.environment["BLADE_STATE"] ?? "").split(separator: ",").map(String.init)
+        if states.contains("big") { project = Demo.big }
         playhead = 1180
         show(Activity(who: "claude", text: "cut 2 ranges"))
         flashCuts([601, 2419])
-        switch ProcessInfo.processInfo.environment["BLADE_STATE"] {
+        for state in states { applyDebugState(state) }
+    }
+
+    private func applyDebugState(_ state: String) {
+        switch state {
         case "note": playhead = 1945
         case "compose": playhead = 900; composer = .note
         case "keys": showKeys = true
@@ -517,17 +558,19 @@ final class ProjectStore {
             project.markers = []
         case "playing":
             rate = 1
+        case "zoom":
+            zoom = 8
+            playhead = index.length / 2
         case "locked", "lockhint", "lockveil":
             activity = nil
-            lock = Lock(holder: .agent, agent: "claude", doing: "searching for \"outlook\"",
-                        until: Date().addingTimeInterval(600))
+            lock = Lock(holder: .agent, agent: "claude", doing: "searching for \"outlook\"")
             jobs = [Job(id: "j4", kind: "text", progress: 0.35, status: "running", detail: "")]
-            if ProcessInfo.processInfo.environment["BLADE_STATE"] == "lockhint" {
+            if state == "lockhint" {
                 lockHint = "claude is working. Take over to edit"
             }
         case "taken":
             activity = nil
-            lock = Lock(holder: .person, agent: "claude", doing: "", until: Date().addingTimeInterval(600))
+            lock = Lock(holder: .person, agent: "claude", doing: "")
         default: break
         }
     }
@@ -564,6 +607,30 @@ enum Demo {
                    by: "agent", agent: "claude", status: "open", thread: nil, rev: 14, seen: nil),
         ]
         return ProjectState(name: "trip", fps: fps, size: Size(width: 1920, height: 1080), rev: 15,
+                            sources: sources, timeline: timeline, markers: markers)
+    }()
+
+    /// A long project for measuring the timeline: 1,000 clips from three
+    /// sources and 100 notes. `BLADE_STATE=big`.
+    static let big: ProjectState = {
+        let ids = ["s1", "s2", "s3"]
+        let sources = ids.enumerated().map { i, id in
+            Source(id: id, name: "IMG_04\(20 + i).MOV", path: "/Users/me/Movies/IMG_04\(20 + i).MOV", frames: 60_000, status: "ok")
+        }
+        let timeline = (0..<1000).map { i in
+            let start = (i * 7919) % 59_000
+            return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + 30 + (i * 37) % 90,
+                        muted: i % 11 == 0 ? true : nil)
+        }
+        let markers = (0..<100).map { i in
+            let clip = timeline[i * 10 + 3]
+            let range = i % 4 == 0 ? timeline[i * 10 + 5] : nil
+            return Marker(id: "m\(i + 1)", at: Anchor(source: clip.source, frame: clip.srcIn + 5),
+                          last: range.map { Anchor(source: $0.source, frame: $0.srcIn + 10) },
+                          text: "note \(i + 1)", by: i % 5 == 0 ? "agent" : "you", agent: i % 5 == 0 ? "claude" : nil,
+                          status: i % 3 == 0 ? "done" : "open", thread: nil, rev: 1, seen: nil)
+        }
+        return ProjectState(name: "big", fps: Fps(30000, 1001), size: Size(width: 1920, height: 1080), rev: 1,
                             sources: sources, timeline: timeline, markers: markers)
     }()
 

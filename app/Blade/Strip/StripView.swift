@@ -1,44 +1,389 @@
 import SwiftUI
+import QuartzCore
 
-/// The timeline: a notes lane, the clips, the waveform, one Canvas so a redraw
-/// is one pass however many clips there are. See docs/spec/09-app.md.
+/// The timeline: a notes lane, the clips, the waveform. Two Canvases: one
+/// for the clips and notes, which redraws only when the project, zoom, width
+/// or selection change, and a light one on top for the playhead, the pointer
+/// and the agent's cut flash, which redraws every frame. See docs/spec/09-app.md.
 struct StripView: View {
     static let height: CGFloat = 98
 
     @Environment(ProjectStore.self) private var store
     @State private var zoomAtPinch: Double?
 
-    // Lanes, top to bottom, inside the strip's 4 pt padding.
-    private let notesTop: CGFloat = 4
-    private let notesHeight: CGFloat = 14
-    private let clipsTop: CGFloat = 20
-    private let clipsHeight: CGFloat = 50
-    private let waveTop: CGFloat = 73
-    private let waveHeight: CGFloat = 21
-
     var body: some View {
         GeometryReader { geo in
-            let layout = Layout(width: geo.size.width, store: store)
-            SwiftUI.TimelineView(.animation(minimumInterval: 1 / 60, paused: store.cutFlash == nil)) { context in
-                Canvas { gc, size in draw(&gc, size: size, layout: layout, now: context.date) }
+            let width = geo.size.width
+            ZStack(alignment: .topLeading) {
+                StripContent(width: width)
+                StripMarks(width: width)
             }
             .background(Theme.strip, in: Theme.panel)
             .contentShape(Rectangle())
-            .gesture(scrub(layout))
+            .gesture(scrub(width))
             .simultaneousGesture(pinch)
-            .onContinuousHover { phase in hover(phase, layout: layout) }
-            .overlay(alignment: .topLeading) { card(layout: layout, width: geo.size.width) }
+            .onContinuousHover { phase in hover(phase, width: width) }
+            .overlay(alignment: .topLeading) { NoteCardSpot(width: width) }
         }
     }
 
-    // MARK: Note card, above the strip, pointing at its place
+    // MARK: Pointer. Layout is worked out when the event comes, so the body
+    // never reads the playhead.
 
-    /// The card sits on a zero-height row at the strip's top edge, so it grows
-    /// upward over the picture and never changes the strip's layout.
-    private func card(layout: Layout, width: CGFloat) -> some View {
+    private func scrub(_ width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let layout = Layout(width: width, store: store)
+                store.rate = 0
+                if value.startLocation.y < Lane.clipsTop, let hit = note(near: value.location.x, layout) {
+                    store.seek(hit.span.lowerBound)
+                } else {
+                    store.seek(layout.frame(at: value.location.x))
+                }
+            }
+            .onEnded { value in
+                let layout = Layout(width: width, store: store)
+                let isClick = abs(value.translation.width) < 3
+                let inClips = value.location.y >= Lane.clipsTop && value.location.y < Lane.bottom
+                if isClick, inClips {
+                    store.selectedClip = store.index.clip(at: layout.frame(at: value.location.x))?.clip.id
+                }
+                // A click on empty space in the notes lane is M at that time.
+                if isClick, value.startLocation.y < Lane.clipsTop, note(near: value.location.x, layout) == nil,
+                   !store.project.timeline.isEmpty {
+                    store.rate = 0
+                    store.seek(layout.frame(at: value.location.x))
+                    store.composer = .note
+                }
+            }
+    }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let base = zoomAtPinch ?? store.zoom
+                zoomAtPinch = base
+                store.zoom = min(max(base * value.magnification, 1), 200)
+            }
+            .onEnded { _ in zoomAtPinch = nil }
+    }
+
+    private func hover(_ phase: HoverPhase, width: CGFloat) {
+        switch phase {
+        case .active(let point):
+            let layout = Layout(width: width, store: store)
+            let frame = layout.frame(at: point.x)
+            let inNotes = point.y < Lane.clipsTop
+            let note = inNotes ? note(near: point.x, layout)?.note.id : nil
+            if store.hoverFrame != frame { store.hoverFrame = frame }
+            if store.hoverNote != note { store.hoverNote = note }
+            if store.hoverInNotes != inNotes { store.hoverInNotes = inNotes }
+        case .ended:
+            store.hoverFrame = nil
+            store.hoverNote = nil
+            store.hoverInNotes = false
+        }
+    }
+
+    /// The first note within 6 pt of x, with its span.
+    private func note(near x: CGFloat, _ layout: Layout) -> (note: Marker, span: Range<Int>)? {
+        for (note, span) in zip(store.project.markers, store.index.spans) {
+            guard let span else { continue }
+            if x >= layout.x(span.lowerBound) - 6 && x <= layout.x(span.upperBound) + 6 { return (note, span) }
+        }
+        return nil
+    }
+}
+
+/// Lanes, top to bottom, inside the strip's 4 pt padding.
+private enum Lane {
+    static let notesTop: CGFloat = 4
+    static let notesHeight: CGFloat = 14
+    static let notesMid = notesTop + notesHeight / 2
+    static let clipsTop: CGFloat = 20
+    static let clipsHeight: CGFloat = 50
+    static let waveTop: CGFloat = 73
+    static let waveHeight: CGFloat = 21
+    static let bottom = waveTop + waveHeight
+}
+
+// MARK: Clips and notes
+
+/// Reads what changes every frame (the note under the playhead, the pointer)
+/// and hands the clip layer only what it draws, so the layer skips its body
+/// while those stay the same.
+private struct StripContent: View {
+    @Environment(ProjectStore.self) private var store
+    let width: CGFloat
+
+    var body: some View {
+        let project = store.project
+        // With no notes yet, the lane says what it is for, except under the pointer.
+        let hint = project.markers.isEmpty && store.hoverFrame == nil && !project.timeline.isEmpty
+        StripClips(width: width, shown: store.shownNote?.id, hint: hint).equatable()
+    }
+}
+
+private struct StripClips: View, Equatable {
+    @Environment(ProjectStore.self) private var store
+    let width: CGFloat
+    let shown: String?
+    let hint: Bool
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.width == b.width && a.shown == b.shown && a.hint == b.hint
+    }
+
+    var body: some View {
+        // Everything the drawing needs is read here, so the view redraws
+        // exactly when one of these changes, and never for the playhead
+        // unless zoomed in.
+        let drawing = Drawing(
+            layout: Layout(width: width, store: store),
+            project: store.project,
+            index: store.index,
+            selectedClip: store.selectedClip,
+            selection: store.selection,
+            inPoint: store.inPoint,
+            demo: store.mode == .demo,
+            shown: shown,
+            hint: hint,
+            thumbnails: FilmstripCache.shared.ready
+        )
+        Canvas { gc, size in
+            let start = DrawTiming.start()
+            drawing.draw(&gc, size: size)
+            DrawTiming.log("clips", since: start)
+        }
+    }
+
+    @MainActor
+    struct Drawing {
+        let layout: Layout
+        let project: ProjectState
+        let index: TimelineIndex
+        let selectedClip: String?
+        let selection: Range<Int>?
+        let inPoint: Int?
+        let demo: Bool
+        let shown: String?
+        let hint: Bool
+        /// Bumped when a filmstrip sprite finishes decoding.
+        let thumbnails: Int
+
+        func draw(_ gc: inout GraphicsContext, size: CGSize) {
+            let clipsTop = Lane.clipsTop, bottom = Lane.bottom
+
+            // Only the clips on screen: binary search for the first one.
+            var i = index.firstClip(endingAfter: layout.frame(at: 0) - 1)
+            while i < index.count {
+                let (start, clip) = index.placed(i)
+                i += 1
+                let x0 = layout.x(start), x1 = layout.x(start + clip.length)
+                if x0 > size.width { break }
+                guard x1 >= 0 else { continue }
+                // 2 pt between clips, so every cut shows.
+                let body = CGRect(x: x0 + 1, y: clipsTop, width: max(x1 - x0 - 2, 1), height: Lane.clipsHeight)
+                let shape = Path(roundedRect: body, cornerRadius: Theme.clipRadius, style: .continuous)
+                let tint: Color = index.isOffline(clip.source) ? .red.opacity(0.35) : Demo.tint(for: clip.source)
+
+                if x1 - x0 < 4 {
+                    // Too narrow for thumbnails to show: the plain color, without a layer.
+                    gc.fill(shape, with: .color(tint))
+                } else {
+                    gc.drawLayer { layer in
+                        layer.clip(to: shape)
+                        layer.fill(shape, with: .color(tint))
+                        if let strip = project.filmstrips?[clip.source] {
+                            drawThumbnails(&layer, strip: strip, body: body, clip: clip, x0: x0)
+                        } else if demo {
+                            drawStandIn(&layer, body: body, clip: clip, x0: x0)
+                        }
+                    }
+                }
+                if selectedClip == clip.id {
+                    gc.stroke(Path(roundedRect: body.insetBy(dx: 0.75, dy: 0.75), cornerRadius: Theme.clipRadius - 0.75, style: .continuous),
+                              with: .color(.white.opacity(0.9)), lineWidth: 1.5)
+                }
+
+                let wave = CGRect(x: body.minX, y: Lane.waveTop, width: body.width, height: Lane.waveHeight)
+                gc.fill(Path(roundedRect: wave, cornerRadius: 3, style: .continuous), with: .color(.white.opacity(0.035)))
+                // Real waveforms arrive with peaks in M2; the demo draws a stand-in.
+                if demo {
+                    var bars = Path()
+                    var x = max(wave.minX + 1, 0)
+                    while x < min(wave.maxX - 1, size.width) {
+                        let frame = clip.srcIn + Int((x - x0) / layout.scale)
+                        let height = max(1, (wave.height - 4) * Demo.level(source: clip.source, frame: frame))
+                        bars.addRect(CGRect(x: x, y: wave.midY - height / 2, width: 1, height: height))
+                        x += 2
+                    }
+                    gc.fill(bars, with: .color(.white.opacity(clip.isMuted ? 0.13 : 0.5)))
+                }
+            }
+
+            // Selection from I to O.
+            if let selection {
+                let rect = CGRect(x: layout.x(selection.lowerBound), y: clipsTop,
+                                  width: layout.x(selection.upperBound) - layout.x(selection.lowerBound), height: bottom - clipsTop)
+                gc.fill(Path(rect), with: .color(.white.opacity(0.10)))
+                for edge in [rect.minX, rect.maxX] {
+                    gc.fill(Path(CGRect(x: edge - 0.5, y: rect.minY, width: 1, height: rect.height)), with: .color(.white.opacity(0.7)))
+                }
+            } else if let start = inPoint {
+                gc.fill(Path(CGRect(x: layout.x(start) - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.7)))
+            }
+
+            // Notes lane, from the spans worked out with the state.
+            let mid = Lane.notesMid
+            for (note, span) in zip(project.markers, index.spans) {
+                guard let span else { continue }
+                let x0 = layout.x(span.lowerBound)
+                if x0 > size.width + 8 || layout.x(span.upperBound) < -8 { continue }
+                let color = Ink.of(note)
+                if span.count > 1 {
+                    let width = max(layout.x(span.upperBound) - x0, 6)
+                    gc.fill(Path(roundedRect: CGRect(x: x0, y: mid - 2, width: width, height: 4), cornerRadius: 2), with: .color(color))
+                    if note.id == shown {
+                        gc.fill(Path(CGRect(x: x0, y: clipsTop, width: width, height: bottom - clipsTop)), with: .color(color.opacity(0.10)))
+                    }
+                } else {
+                    let d: CGFloat = note.id == shown ? 8 : 6
+                    gc.fill(Path(ellipseIn: CGRect(x: x0 - d / 2, y: mid - d / 2, width: d, height: d)), with: .color(color))
+                }
+            }
+
+            if hint {
+                let text = Text("Notes for the agent: press M or click here").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
+                gc.draw(text, at: CGPoint(x: 10, y: mid), anchor: .leading)
+            }
+        }
+
+        /// The engine's thumbnails, one per tile width, each from the source time under it.
+        /// Until the sprite is decoded the clip keeps its plain color.
+        private func drawThumbnails(_ gc: inout GraphicsContext, strip: FilmstripInfo, body: CGRect, clip: Clip, x0: CGFloat) {
+            let tile = body.height * CGFloat(strip.tileWidth) / CGFloat(max(strip.tileHeight, 1))
+            let fps = project.fps
+            var x = body.minX
+            while x < body.maxX {
+                let frame = clip.srcIn + Int((x - x0) / layout.scale)
+                let seconds = Double(frame) * Double(fps.den) / Double(fps.num)
+                if let image = FilmstripCache.shared.tile(strip, seconds: seconds) {
+                    gc.draw(Image(decorative: image, scale: 1), in: CGRect(x: x, y: body.minY, width: tile, height: body.height))
+                }
+                x += tile
+            }
+        }
+
+        /// Stand-in filmstrip for the demo: frame-shaped tiles with a little variation.
+        private func drawStandIn(_ gc: inout GraphicsContext, body: CGRect, clip: Clip, x0: CGFloat) {
+            let tile = body.height * 16 / 9
+            var x = x0 + 1 - layout.offset.truncatingRemainder(dividingBy: tile)
+            var i = 0
+            while x < body.maxX {
+                let shade = Demo.level(source: clip.source, frame: clip.srcIn + i * 131)
+                gc.fill(Path(CGRect(x: x, y: body.minY, width: tile, height: body.height)),
+                        with: .color(.white.opacity(0.02 + 0.06 * shade)))
+                gc.fill(Path(CGRect(x: x + tile - 0.5, y: body.minY, width: 0.5, height: body.height)),
+                        with: .color(.black.opacity(0.3)))
+                x += tile
+                i += 1
+            }
+        }
+    }
+}
+
+// MARK: Playhead, pointer and cut flash, redrawn every frame
+
+private struct StripMarks: View {
+    @Environment(ProjectStore.self) private var store
+    let width: CGFloat
+
+    var body: some View {
+        let marks = Marks(
+            layout: Layout(width: width, store: store),
+            playhead: store.playhead,
+            hover: store.hoverNote == nil && !store.project.timeline.isEmpty ? store.hoverFrame : nil,
+            hoverInNotes: store.hoverInNotes,
+            flash: store.cutFlash,
+            fps: store.fps
+        )
+        SwiftUI.TimelineView(.animation(minimumInterval: 1 / 60, paused: marks.flash == nil)) { context in
+            Canvas { gc, size in
+                let start = DrawTiming.start()
+                marks.draw(&gc, size: size, now: context.date)
+                DrawTiming.log("marks", since: start)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    struct Marks {
+        let layout: Layout
+        let playhead: Int
+        let hover: Int?
+        let hoverInNotes: Bool
+        let flash: ProjectStore.CutFlash?
+        let fps: Fps
+
+        func draw(_ gc: inout GraphicsContext, size: CGSize, now: Date) {
+            let clipsTop = Lane.clipsTop, bottom = Lane.bottom, mid = Lane.notesMid
+
+            // An agent's new cut points fade out over 2 s, ease-out.
+            if let flash {
+                let t = min(max(now.timeIntervalSince(flash.start) / 2, 0), 1)
+                let opacity = (1 - t) * (1 - t)
+                for frame in flash.frames {
+                    gc.fill(Path(CGRect(x: layout.x(frame) - 1, y: clipsTop - 2, width: 2, height: bottom - clipsTop + 4)),
+                            with: .color(Ink.agent.opacity(opacity)))
+                }
+            }
+
+            // Pointer position, its time, and a ghost note where M or a click would put one.
+            if let hover {
+                let x = layout.x(hover)
+                gc.fill(Path(CGRect(x: x - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.25)))
+                let d: CGFloat = 6
+                let ghost = Path(ellipseIn: CGRect(x: x - d / 2, y: mid - d / 2, width: d, height: d))
+                if hoverInNotes {
+                    gc.fill(ghost, with: .color(Ink.you.opacity(0.55)))
+                } else {
+                    gc.stroke(ghost, with: .color(Ink.you.opacity(0.5)), lineWidth: 1)
+                }
+                let hint = hoverInNotes ? "Click to add a note  (M)" : "Press M to add a note here"
+                let label = Text(fps.clock(hover)).font(.mono(10)).foregroundStyle(Theme.tertiary)
+                    + Text("   \(hint)").font(.system(size: 10)).foregroundStyle(Ink.you.opacity(hoverInNotes ? 0.85 : 0.55))
+                // The label sits on the strip's color so notes under it never garble it.
+                let resolved = gc.resolve(label)
+                let measured = resolved.measure(in: CGSize(width: size.width, height: Lane.notesHeight + 4))
+                let flip = x > size.width - measured.width - 24
+                let left = flip ? x - 8 - measured.width : x + 8
+                let back = CGRect(x: left - 4, y: mid - measured.height / 2 - 1, width: measured.width + 8, height: measured.height + 2)
+                gc.fill(Path(roundedRect: back, cornerRadius: 4, style: .continuous), with: .color(Theme.strip))
+                gc.draw(resolved, at: CGPoint(x: left, y: mid), anchor: .leading)
+            }
+
+            // Playhead through all three lanes.
+            let head = layout.x(playhead)
+            gc.fill(Path(roundedRect: CGRect(x: head - 0.75, y: Lane.notesTop, width: 1.5, height: bottom - Lane.notesTop), cornerRadius: 0.75),
+                    with: .color(Ink.playhead))
+        }
+    }
+}
+
+// MARK: Note card, above the strip, pointing at its place
+
+/// The card sits on a zero-height row at the strip's top edge, so it grows
+/// upward over the picture and never changes the strip's layout. Its own
+/// view, because it follows the playhead.
+private struct NoteCardSpot: View {
+    @Environment(ProjectStore.self) private var store
+    let width: CGFloat
+
+    var body: some View {
         Color.clear.frame(width: width, height: 0)
             .overlay(alignment: .bottomLeading) {
-                if let (anchor, view) = cardContent(layout: layout) {
+                if let (anchor, view) = cardContent(layout: Layout(width: width, store: store)) {
                     let x = min(max(anchor, 12), width - 12)
                     let left = min(max(x - NoteCard.width / 2, 0), width - NoteCard.width)
                     ZStack(alignment: .bottomLeading) {
@@ -72,231 +417,20 @@ struct StripView: View {
     }
 
     private func anchor(of note: Marker, _ layout: Layout) -> CGFloat {
-        guard let span = store.project.span(of: note) else { return layout.x(store.playhead) }
+        guard let span = store.index.span(id: note.id) else { return layout.x(store.playhead) }
         return span.count > 1 ? (layout.x(span.lowerBound) + layout.x(span.upperBound)) / 2 : layout.x(span.lowerBound)
     }
 
     private func place(of note: Marker) -> String {
         let fps = store.fps
-        guard let span = store.project.span(of: note) else { return "cut" }
+        guard let span = store.index.span(id: note.id) else { return "cut" }
         return span.count > 1 ? "\(fps.clock(span.lowerBound))..\(fps.clock(span.upperBound))" : fps.clock(span.lowerBound)
-    }
-
-    // MARK: Pointer
-
-    private func scrub(_ layout: Layout) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                store.rate = 0
-                if value.startLocation.y < clipsTop, let note = note(near: value.location.x, layout) {
-                    store.seek(store.project.span(of: note)?.lowerBound ?? store.playhead)
-                } else {
-                    store.seek(layout.frame(at: value.location.x))
-                }
-            }
-            .onEnded { value in
-                let isClick = abs(value.translation.width) < 3
-                let inClips = value.location.y >= clipsTop && value.location.y < waveTop + waveHeight
-                if isClick, inClips {
-                    store.selectedClip = store.project.clip(at: layout.frame(at: value.location.x))?.clip.id
-                }
-                // A click on empty space in the notes lane is M at that time.
-                if isClick, value.startLocation.y < clipsTop, note(near: value.location.x, layout) == nil,
-                   !store.project.timeline.isEmpty {
-                    store.rate = 0
-                    store.seek(layout.frame(at: value.location.x))
-                    store.composer = .note
-                }
-            }
-    }
-
-    private var pinch: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                let base = zoomAtPinch ?? store.zoom
-                zoomAtPinch = base
-                store.zoom = min(max(base * value.magnification, 1), 200)
-            }
-            .onEnded { _ in zoomAtPinch = nil }
-    }
-
-    private func hover(_ phase: HoverPhase, layout: Layout) {
-        switch phase {
-        case .active(let point):
-            store.hoverFrame = layout.frame(at: point.x)
-            store.hoverNote = point.y < clipsTop ? note(near: point.x, layout)?.id : nil
-            store.hoverInNotes = point.y < clipsTop
-        case .ended:
-            store.hoverFrame = nil
-            store.hoverNote = nil
-            store.hoverInNotes = false
-        }
-    }
-
-    private func note(near x: CGFloat, _ layout: Layout) -> Marker? {
-        store.project.markers.first { note in
-            guard let span = store.project.span(of: note) else { return false }
-            return x >= layout.x(span.lowerBound) - 6 && x <= layout.x(span.upperBound) + 6
-        }
-    }
-
-    // MARK: Drawing
-
-    private func draw(_ gc: inout GraphicsContext, size: CGSize, layout: Layout, now: Date) {
-        let project = store.project
-        let bottom = waveTop + waveHeight
-
-        for (start, clip) in project.placed {
-            let x0 = layout.x(start), x1 = layout.x(start + clip.length)
-            guard x1 >= 0, x0 <= size.width else { continue }
-            // 2 pt between clips, so every cut shows.
-            let body = CGRect(x: x0 + 1, y: clipsTop, width: max(x1 - x0 - 2, 1), height: clipsHeight)
-            let shape = Path(roundedRect: body, cornerRadius: Theme.clipRadius, style: .continuous)
-            let offline = project.source(clip.source)?.isOffline ?? false
-
-            gc.drawLayer { layer in
-                layer.clip(to: shape)
-                layer.fill(shape, with: .color(offline ? .red.opacity(0.35) : Demo.tint(for: clip.source)))
-                if let strip = project.filmstrips?[clip.source] {
-                    drawThumbnails(&layer, strip: strip, body: body, clip: clip, x0: x0, layout: layout, fps: project.fps)
-                } else if store.mode == .demo {
-                    drawStandIn(&layer, body: body, clip: clip, x0: x0, layout: layout)
-                }
-            }
-            if store.selectedClip == clip.id {
-                gc.stroke(Path(roundedRect: body.insetBy(dx: 0.75, dy: 0.75), cornerRadius: Theme.clipRadius - 0.75, style: .continuous),
-                          with: .color(.white.opacity(0.9)), lineWidth: 1.5)
-            }
-
-            let wave = CGRect(x: body.minX, y: waveTop, width: body.width, height: waveHeight)
-            gc.fill(Path(roundedRect: wave, cornerRadius: 3, style: .continuous), with: .color(.white.opacity(0.035)))
-            // Real waveforms arrive with peaks in M2; the demo draws a stand-in.
-            if store.mode == .demo {
-                var bars = Path()
-                var x = max(wave.minX + 1, 0)
-                while x < min(wave.maxX - 1, size.width) {
-                    let frame = clip.srcIn + Int((x - x0) / layout.scale)
-                    let height = max(1, (wave.height - 4) * Demo.level(source: clip.source, frame: frame))
-                    bars.addRect(CGRect(x: x, y: wave.midY - height / 2, width: 1, height: height))
-                    x += 2
-                }
-                gc.fill(bars, with: .color(.white.opacity(clip.isMuted ? 0.13 : 0.5)))
-            }
-        }
-
-        // Selection from I to O.
-        if let selection = store.selection {
-            let rect = CGRect(x: layout.x(selection.lowerBound), y: clipsTop,
-                              width: layout.x(selection.upperBound) - layout.x(selection.lowerBound), height: bottom - clipsTop)
-            gc.fill(Path(rect), with: .color(.white.opacity(0.10)))
-            for edge in [rect.minX, rect.maxX] {
-                gc.fill(Path(CGRect(x: edge - 0.5, y: rect.minY, width: 1, height: rect.height)), with: .color(.white.opacity(0.7)))
-            }
-        } else if let start = store.inPoint {
-            gc.fill(Path(CGRect(x: layout.x(start) - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.7)))
-        }
-
-        // Notes lane.
-        let mid = notesTop + notesHeight / 2
-        let shown = store.shownNote?.id
-        for note in project.markers {
-            guard let span = project.span(of: note) else { continue }
-            let color = Ink.of(note)
-            let x0 = layout.x(span.lowerBound)
-            if span.count > 1 {
-                let width = max(layout.x(span.upperBound) - x0, 6)
-                gc.fill(Path(roundedRect: CGRect(x: x0, y: mid - 2, width: width, height: 4), cornerRadius: 2), with: .color(color))
-                if note.id == shown {
-                    gc.fill(Path(CGRect(x: x0, y: clipsTop, width: width, height: bottom - clipsTop)), with: .color(color.opacity(0.10)))
-                }
-            } else {
-                let d: CGFloat = note.id == shown ? 8 : 6
-                gc.fill(Path(ellipseIn: CGRect(x: x0 - d / 2, y: mid - d / 2, width: d, height: d)), with: .color(color))
-            }
-        }
-
-        // An agent's new cut points fade out over 2 s, ease-out.
-        if let flash = store.cutFlash {
-            let t = min(max(now.timeIntervalSince(flash.start) / 2, 0), 1)
-            let opacity = (1 - t) * (1 - t)
-            for frame in flash.frames {
-                gc.fill(Path(CGRect(x: layout.x(frame) - 1, y: clipsTop - 2, width: 2, height: bottom - clipsTop + 4)),
-                        with: .color(Ink.agent.opacity(opacity)))
-            }
-        }
-
-        // With no notes yet, say what the lane is for.
-        if project.markers.isEmpty, store.hoverFrame == nil, !project.timeline.isEmpty {
-            let hint = Text("Notes for the agent: press M or click here").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
-            gc.draw(hint, at: CGPoint(x: 10, y: mid), anchor: .leading)
-        }
-
-        // Pointer position, its time, and a ghost note where M or a click would put one.
-        if let hover = store.hoverFrame, store.hoverNote == nil, !project.timeline.isEmpty {
-            let x = layout.x(hover)
-            gc.fill(Path(CGRect(x: x - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.25)))
-            let d: CGFloat = 6
-            let ghost = Path(ellipseIn: CGRect(x: x - d / 2, y: mid - d / 2, width: d, height: d))
-            if store.hoverInNotes {
-                gc.fill(ghost, with: .color(Ink.you.opacity(0.55)))
-            } else {
-                gc.stroke(ghost, with: .color(Ink.you.opacity(0.5)), lineWidth: 1)
-            }
-            let hint = store.hoverInNotes ? "Click to add a note  (M)" : "Press M to add a note here"
-            let label = Text(store.fps.clock(hover)).font(.mono(10)).foregroundStyle(Theme.tertiary)
-                + Text("   \(hint)").font(.system(size: 10)).foregroundStyle(Ink.you.opacity(store.hoverInNotes ? 0.85 : 0.55))
-            // The label sits on the strip's color so notes under it never garble it.
-            let resolved = gc.resolve(label)
-            let measured = resolved.measure(in: CGSize(width: size.width, height: notesHeight + 4))
-            let flip = x > size.width - measured.width - 24
-            let left = flip ? x - 8 - measured.width : x + 8
-            let back = CGRect(x: left - 4, y: mid - measured.height / 2 - 1, width: measured.width + 8, height: measured.height + 2)
-            gc.fill(Path(roundedRect: back, cornerRadius: 4, style: .continuous), with: .color(Theme.strip))
-            gc.draw(resolved, at: CGPoint(x: left, y: mid), anchor: .leading)
-        }
-
-        // Playhead through all three lanes.
-        let head = layout.x(store.playhead)
-        gc.fill(Path(roundedRect: CGRect(x: head - 0.75, y: notesTop, width: 1.5, height: bottom - notesTop), cornerRadius: 0.75),
-                with: .color(Ink.playhead))
-    }
-}
-
-extension StripView {
-    /// The engine's thumbnails, one per tile width, each from the source time under it.
-    fileprivate func drawThumbnails(_ gc: inout GraphicsContext, strip: FilmstripInfo, body: CGRect, clip: Clip,
-                                    x0: CGFloat, layout: Layout, fps: Fps) {
-        let tile = body.height * CGFloat(strip.tileWidth) / CGFloat(max(strip.tileHeight, 1))
-        var x = body.minX
-        while x < body.maxX {
-            let frame = clip.srcIn + Int((x - x0) / layout.scale)
-            let seconds = Double(frame) * Double(fps.den) / Double(fps.num)
-            if let image = FilmstripCache.shared.tile(strip, seconds: seconds) {
-                gc.draw(Image(decorative: image, scale: 1), in: CGRect(x: x, y: body.minY, width: tile, height: body.height))
-            }
-            x += tile
-        }
-    }
-
-    /// Stand-in filmstrip for the demo: frame-shaped tiles with a little variation.
-    fileprivate func drawStandIn(_ gc: inout GraphicsContext, body: CGRect, clip: Clip, x0: CGFloat, layout: Layout) {
-        let tile = body.height * 16 / 9
-        var x = x0 + 1 - layout.offset.truncatingRemainder(dividingBy: tile)
-        var i = 0
-        while x < body.maxX {
-            let shade = Demo.level(source: clip.source, frame: clip.srcIn + i * 131)
-            gc.fill(Path(CGRect(x: x, y: body.minY, width: tile, height: body.height)),
-                    with: .color(.white.opacity(0.02 + 0.06 * shade)))
-            gc.fill(Path(CGRect(x: x + tile - 0.5, y: body.minY, width: 0.5, height: body.height)),
-                    with: .color(.black.opacity(0.3)))
-            x += tile
-            i += 1
-        }
     }
 }
 
 /// Frame to x and back, with zoom. At zoom 1 the whole project fits; zoomed
-/// in, the view scrolls to keep the playhead in the middle.
+/// in, the view scrolls to keep the playhead in the middle. Reads the
+/// playhead only when zoomed in, so at fit the clip layer does not follow it.
 private struct Layout {
     let left: CGFloat
     let scale: CGFloat
@@ -306,15 +440,33 @@ private struct Layout {
     init(width: CGFloat, store: ProjectStore) {
         let pad: CGFloat = 4
         let inner = max(width - pad * 2, 1)
-        let content = inner * store.zoom
+        let zoom = store.zoom
+        let content = inner * zoom
         left = pad
-        scale = content / CGFloat(max(store.project.length, 1))
-        let head = CGFloat(store.playhead) * scale
-        offset = store.zoom <= 1 ? 0 : min(max(head - inner / 2, 0), content - inner)
+        scale = content / CGFloat(max(store.index.length, 1))
+        if zoom <= 1 {
+            offset = 0
+        } else {
+            let head = CGFloat(store.playhead) * scale
+            offset = min(max(head - inner / 2, 0), content - inner)
+        }
     }
 
     func x(_ frame: Int) -> CGFloat { left + CGFloat(frame) * scale - offset }
     func frame(at x: CGFloat) -> Int { Int(((x - left + offset) / scale).rounded(.down)) }
+}
+
+/// `BLADE_TIMING=1` logs how long each strip draw takes, to stderr: `clips`
+/// for the clip layer, `marks` for the playhead layer.
+enum DrawTiming {
+    static let enabled = ProcessInfo.processInfo.environment["BLADE_TIMING"] == "1"
+
+    static func start() -> CFTimeInterval { enabled ? CACurrentMediaTime() : 0 }
+
+    static func log(_ name: String, since start: CFTimeInterval) {
+        guard enabled else { return }
+        fputs(String(format: "draw %@ %.3f ms\n", name, (CACurrentMediaTime() - start) * 1000), stderr)
+    }
 }
 
 private struct Caret: Shape {

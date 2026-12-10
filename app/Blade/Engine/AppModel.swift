@@ -61,8 +61,8 @@ final class AppModel {
         windows.removeAll { $0 === window }
     }
 
-    func handle(eventData: Data) {
-        guard let event = try? JSONDecoder().decode(EngineEvent.self, from: eventData) else { return }
+    /// One event from the engine, decoded off the main thread.
+    func handle(_ event: EngineEvent) {
         if event.event == "app" {
             handleApp(action: event.action ?? "", project: event.project)
             return

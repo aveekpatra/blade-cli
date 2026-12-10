@@ -103,16 +103,22 @@ final class EngineClient {
 
         wire.attach(fd)
         try write(fd, ["id": 1, "cmd": "subscribe", "project": "*", "by": "you"])
+        // A state is 200 to 300 KB of JSON at 1,000 clips, so events are
+        // decoded here, off the main thread.
+        let decoder = JSONDecoder()
+        let prefix = Array("{\"event\"".utf8)
         while let line = try reader.next() {
             let data = Data(line)
-            if data.starts(with: Array("{\"event\"".utf8)) {
-                Task { @MainActor in AppModel.shared.handle(eventData: data) }
+            if line.starts(with: prefix) {
+                if let event = try? decoder.decode(EngineEvent.self, from: data) { events.post(event) }
             } else if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let id = object["id"] as? Int {
                 wire.answer(id: id, object)
             }
         }
     }
+
+    nonisolated private static let events = EventQueue()
 
     nonisolated static func openSocket(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -230,26 +236,83 @@ enum EngineError: Error {
     case handshake
 }
 
-/// Reads newline-terminated lines from a file descriptor.
+/// Reads newline-terminated lines from a file descriptor. One read buffer
+/// is reused, and each byte is searched for a newline once, so a long line
+/// that arrives in many reads costs no more than a short one.
 private final class LineReader {
     private let fd: Int32
     private var buffer: [UInt8] = []
+    /// Where the next line starts in `buffer`.
+    private var start = 0
+    /// Bytes before this have been searched and hold no newline.
+    private var scanned = 0
+    private var chunk = [UInt8](repeating: 0, count: 64 * 1024)
 
     init(fd: Int32) { self.fd = fd }
 
     /// The next line without its newline, or nil at the end of the stream.
     func next() throws -> [UInt8]? {
         while true {
-            if let newline = buffer.firstIndex(of: 0x0A) {
-                let line = Array(buffer[..<newline])
-                buffer.removeFirst(newline + 1)
+            if let newline = buffer[scanned...].firstIndex(of: 0x0A) {
+                let line = Array(buffer[start..<newline])
+                start = newline + 1
+                scanned = start
+                if start == buffer.count {
+                    buffer.removeAll(keepingCapacity: true)
+                    start = 0
+                    scanned = 0
+                } else if start >= 1_048_576 {
+                    // Drop consumed bytes now and then, not after every line.
+                    buffer.removeFirst(start)
+                    start = 0
+                    scanned = 0
+                }
                 return line
             }
-            var chunk = [UInt8](repeating: 0, count: 64 * 1024)
-            let count = read(fd, &chunk, chunk.count)
+            scanned = buffer.count
+            let count = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
             if count == 0 { return nil }
             if count < 0 { throw EngineError.system(errno) }
             buffer.append(contentsOf: chunk[..<count])
+        }
+    }
+}
+
+/// Decoded events on their way to the main actor. While the main actor is
+/// busy, events pile up here; when it gets to them, a project's older states
+/// are dropped and only its latest one is applied, with every other event
+/// kept in order.
+private final class EventQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queued: [EngineEvent] = []
+    private var scheduled = false
+
+    func post(_ event: EngineEvent) {
+        let schedule: Bool = lock.withLock {
+            queued.append(event)
+            defer { scheduled = true }
+            return !scheduled
+        }
+        guard schedule else { return }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { self.drain() }
+        }
+    }
+
+    @MainActor
+    private func drain() {
+        let events: [EngineEvent] = lock.withLock {
+            scheduled = false
+            defer { queued.removeAll(keepingCapacity: true) }
+            return queued
+        }
+        var latest: [String: Int] = [:]
+        for (i, event) in events.enumerated() where event.event == "state" {
+            if let project = event.project { latest[project] = i }
+        }
+        for (i, event) in events.enumerated() {
+            if event.event == "state", let project = event.project, latest[project] != i { continue }
+            AppModel.shared.handle(event)
         }
     }
 }
