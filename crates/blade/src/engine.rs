@@ -799,3 +799,35 @@ pub fn log(message: &str) {
         let _ = writeln!(file, "{secs} [{}] {message}", std::process::id());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str) -> Arc<Vec<u8>> {
+        Arc::new(text.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_newer_state_replaces_a_queued_one() {
+        let outbox = Outbox::default();
+        assert!(outbox.push(Some("state:trip"), &line("state 1")));
+        assert!(outbox.push(None, &line("opened")));
+        assert!(outbox.push(Some("state:trip"), &line("state 2")));
+        assert!(outbox.push(Some("state:other"), &line("other 1")));
+        assert_eq!(outbox.next().unwrap().as_slice(), b"opened");
+        assert_eq!(outbox.next().unwrap().as_slice(), b"state 2");
+        assert_eq!(outbox.next().unwrap().as_slice(), b"other 1");
+        outbox.close();
+        assert!(outbox.next().is_none());
+        assert!(!outbox.push(None, &line("late")), "a closed queue takes nothing");
+    }
+
+    #[test]
+    fn events_are_keyed_by_project_or_job() {
+        let key = |v: Value| event_key(&v);
+        assert_eq!(key(json!({"event": "state", "project": "a"})).as_deref(), Some("state:a"));
+        assert_eq!(key(json!({"event": "job", "project": "a", "job": "j3"})).as_deref(), Some("job:j3"));
+        assert_eq!(key(json!({"event": "opened", "project": "a"})), None);
+    }
+}

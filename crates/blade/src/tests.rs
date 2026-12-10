@@ -659,3 +659,42 @@ fn the_agent_holds_the_timeline_until_the_person_takes_over() {
     assert_eq!(rig.code("lock", json!({ "for": "soon" })), "bad_args");
     assert_eq!(rig.code("takeover", json!({})), "bad_args", "only the person takes over");
 }
+
+#[test]
+fn subscribers_get_the_whole_project_in_state_events() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let rig = Rig::new("events");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    let a = rig.file("a.mov");
+    rig.ok("add", json!({ "files": [a] }));
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    theirs.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let outbox = rig.engine.subscribe("*", Arc::new(Mutex::new(ours)));
+    rig.ok("split", json!({ "times": ["2"] }));
+
+    let mut reader = BufReader::new(theirs);
+    let state = loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let event: Value = serde_json::from_str(&line).unwrap();
+        if event["event"] == "state" {
+            assert_eq!(event["project"], "trip");
+            break event["state"].clone();
+        }
+    };
+    let shared = rig.engine.pick(None).unwrap();
+    let project = serde_json::to_value(shared.lock().unwrap().project()).unwrap();
+    for (key, value) in project.as_object().unwrap() {
+        assert_eq!(&state[key], value, "{key}");
+    }
+    for key in ["filmstrips", "path", "lock", "last"] {
+        assert!(state.get(key).is_some(), "{key}");
+    }
+    assert_eq!(state["timeline"].as_array().unwrap().len(), 2);
+    assert_eq!(state["last"]["summary"], "split at 1 point");
+    outbox.close();
+}
