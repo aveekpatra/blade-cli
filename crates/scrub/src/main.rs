@@ -2,10 +2,16 @@
 
 mod cli;
 mod client;
+mod commands;
 mod engine;
+mod media_ops;
 mod output;
 mod paths;
+mod project;
+mod render;
 mod skill;
+#[cfg(test)]
+mod tests;
 
 use std::process::ExitCode;
 
@@ -56,11 +62,7 @@ fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
 
     cli.command.absolutize();
     let response = client::send(&cli)?;
-    let cmd = serde_json::to_value(&cli.command)?["cmd"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    Ok(output::print(&cmd, cli.json, &response))
+    Ok(output::print(cli.json, &response))
 }
 
 /// One line per check. Fails if any check fails.

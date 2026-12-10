@@ -1,38 +1,313 @@
-//! `scrub serve`: the engine. In M0 it answers hello, status, version, ping,
-//! projects, subscribe and quit, and `not_implemented` for every other command.
-//! See docs/spec/02-architecture.md.
+//! `scrub serve`: the engine. Owns every open project, applies edits one at a
+//! time per project, runs media jobs, and pushes state to subscribers.
+//! See docs/spec/02-architecture.md and docs/spec/08-protocol.md.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::Context;
 use scrub_core::protocol::{ClientHello, EngineHello, EngineInfo, PROTOCOL, Request, Response};
-use serde_json::json;
+use scrub_core::{Error, Result};
+use scrub_media::MediaBackend;
+use serde_json::{Value, json};
 
 use crate::client::VERSION;
 use crate::paths;
+use crate::project::OpenProject;
 
-/// The engine quits after this long with no clients.
+/// The engine quits after this long with no clients and no running export.
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
-struct State {
-    started: Instant,
-    clients: AtomicUsize,
-    last_active: Mutex<Instant>,
+pub type Shared = Arc<Mutex<OpenProject>>;
+
+/// Folders the engine writes to. Tests point them at a temp dir.
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub projects: PathBuf,
+    pub cache: PathBuf,
 }
 
-impl State {
-    fn touch(&self) {
-        *self.last_active.lock().unwrap() = Instant::now();
+impl Default for Dirs {
+    fn default() -> Dirs {
+        Dirs {
+            projects: paths::projects_dir(),
+            cache: paths::cache_dir(),
+        }
     }
 }
 
-pub fn serve() -> Result<()> {
+/// A client that asked for events. `sink` returns false once the client is gone.
+struct Subscriber {
+    project: String,
+    sink: Box<dyn Fn(&Value) -> bool + Send>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum JobState {
+    Running,
+    Done(String),
+    Failed(String),
+    Cancelled,
+}
+
+/// An export or an analysis running on its own thread.
+pub struct Job {
+    pub id: String,
+    pub kind: String,
+    pub project: String,
+    pub detail: String,
+    pub progress: Mutex<f32>,
+    pub state: Mutex<JobState>,
+    pub cancel: AtomicBool,
+    finished: Condvar,
+}
+
+impl Job {
+    pub fn new(id: String, kind: &str, project: &str, detail: String) -> Job {
+        Job {
+            id,
+            kind: kind.into(),
+            project: project.into(),
+            detail,
+            progress: Mutex::new(0.0),
+            state: Mutex::new(JobState::Running),
+            cancel: AtomicBool::new(false),
+            finished: Condvar::new(),
+        }
+    }
+
+    pub fn finish(&self, state: JobState) {
+        *self.state.lock().unwrap() = state;
+        self.finished.notify_all();
+    }
+
+    /// Blocks until the job is no longer running.
+    pub fn wait(&self) -> JobState {
+        let mut state = self.state.lock().unwrap();
+        while *state == JobState::Running {
+            state = self.finished.wait(state).unwrap();
+        }
+        state.clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        *self.state.lock().unwrap() == JobState::Running
+    }
+}
+
+pub struct Engine {
+    pub media: Arc<dyn MediaBackend>,
+    pub dirs: Dirs,
+    projects: Mutex<Vec<Shared>>,
+    subscribers: Mutex<Vec<Subscriber>>,
+    pub jobs: Mutex<Vec<Arc<Job>>>,
+    next_job: AtomicU32,
+    /// Filmstrip descriptions by source fingerprint hash, sent with state.
+    pub filmstrips: Mutex<HashMap<String, Value>>,
+    pub started: Instant,
+    pub clients: AtomicUsize,
+    last_active: Mutex<Instant>,
+}
+
+impl Engine {
+    pub fn new(media: Arc<dyn MediaBackend>, dirs: Dirs) -> Engine {
+        Engine {
+            media,
+            dirs,
+            projects: Mutex::new(Vec::new()),
+            subscribers: Mutex::new(Vec::new()),
+            jobs: Mutex::new(Vec::new()),
+            next_job: AtomicU32::new(1),
+            filmstrips: Mutex::new(HashMap::new()),
+            started: Instant::now(),
+            clients: AtomicUsize::new(0),
+            last_active: Mutex::new(Instant::now()),
+        }
+    }
+
+    pub fn touch(&self) {
+        *self.last_active.lock().unwrap() = Instant::now();
+    }
+
+    pub fn open_projects(&self) -> Vec<Shared> {
+        self.projects.lock().unwrap().clone()
+    }
+
+    /// The project a request is for. See "Conventions" in docs/spec/05-cli.md.
+    pub fn pick(self: &Arc<Self>, name: Option<&str>) -> Result<Shared> {
+        let open = self.open_projects();
+        let Some(name) = name else {
+            return match open.len() {
+                1 => Ok(open[0].clone()),
+                0 => Err(Error::coded(
+                    "no_project",
+                    "no project is open. Run: scrub open <files or project>",
+                )),
+                _ => {
+                    let names: Vec<String> = open
+                        .iter()
+                        .map(|p| p.lock().unwrap().name().to_string())
+                        .collect();
+                    Err(Error::coded(
+                        "ambiguous_project",
+                        format!(
+                            "{} projects are open: {}. Pass -p <name>.",
+                            names.len(),
+                            names.join(", ")
+                        ),
+                    ))
+                }
+            };
+        };
+        let wanted = self.project_path(name);
+        for shared in &open {
+            let p = shared.lock().unwrap();
+            if p.name() == name || p.path == wanted {
+                return Ok(shared.clone());
+            }
+        }
+        self.open(&wanted)
+    }
+
+    /// A name means a folder in the projects dir; anything with a slash or a
+    /// .scrub ending is a path.
+    pub fn project_path(&self, name: &str) -> PathBuf {
+        if name.contains('/') || name.ends_with(".scrub") {
+            std::path::absolute(name).unwrap_or_else(|_| PathBuf::from(name))
+        } else {
+            self.dirs.projects.join(format!("{name}.scrub"))
+        }
+    }
+
+    /// Opens a project folder, or returns it if it is already open.
+    pub fn open(self: &Arc<Self>, path: &Path) -> Result<Shared> {
+        for shared in self.open_projects() {
+            if shared.lock().unwrap().path == path {
+                return Ok(shared);
+            }
+        }
+        let project = OpenProject::open(path)?;
+        Ok(self.register(project))
+    }
+
+    pub fn register(self: &Arc<Self>, project: OpenProject) -> Shared {
+        let recovered = project.recovered.clone();
+        let name = project.name().to_string();
+        let path = project.path.display().to_string();
+        let shared = Arc::new(Mutex::new(project));
+        self.projects.lock().unwrap().push(shared.clone());
+        self.emit(
+            &name,
+            json!({"event": "opened", "project": name, "path": path}),
+        );
+        if let Some(what) = recovered {
+            self.emit(
+                &name,
+                json!({"event": "recovered", "project": name, "detail": what}),
+            );
+        }
+        self.emit_state(&shared.lock().unwrap());
+        crate::media_ops::start_filmstrips(self, &shared);
+        shared
+    }
+
+    pub fn close(&self, shared: &Shared) -> Result<String> {
+        let mut p = shared.lock().unwrap();
+        p.snapshot()?;
+        let name = p.name().to_string();
+        drop(p);
+        self.projects
+            .lock()
+            .unwrap()
+            .retain(|s| !Arc::ptr_eq(s, shared));
+        self.emit(&name, json!({"event": "closed", "project": name}));
+        Ok(name)
+    }
+
+    pub fn subscribe(&self, project: &str, sink: Box<dyn Fn(&Value) -> bool + Send>) {
+        self.subscribers.lock().unwrap().push(Subscriber {
+            project: project.into(),
+            sink,
+        });
+    }
+
+    /// Sends an event to everyone subscribed to this project or to `*`.
+    pub fn emit(&self, project: &str, event: Value) {
+        self.subscribers.lock().unwrap().retain(|s| {
+            if s.project == "*" || s.project == project {
+                (s.sink)(&event)
+            } else {
+                true
+            }
+        });
+    }
+
+    /// The whole project, plus filmstrips, to every subscriber. See 08-protocol.md.
+    pub fn emit_state(&self, p: &OpenProject) {
+        let mut state = serde_json::to_value(p.project()).unwrap_or(Value::Null);
+        let strips = self.filmstrips.lock().unwrap();
+        let mut by_source = serde_json::Map::new();
+        for source in &p.project().sources {
+            if let Some(strip) = strips.get(&source.fingerprint.hash) {
+                by_source.insert(source.id.clone(), strip.clone());
+            }
+        }
+        drop(strips);
+        state["filmstrips"] = Value::Object(by_source);
+        state["path"] = json!(p.path.display().to_string());
+        let name = p.name().to_string();
+        self.emit(
+            &name,
+            json!({"event": "state", "project": name, "state": state}),
+        );
+    }
+
+    pub fn new_job(&self, kind: &str, project: &str, detail: String) -> Arc<Job> {
+        let id = format!("j{}", self.next_job.fetch_add(1, Ordering::SeqCst));
+        let job = Arc::new(Job::new(id, kind, project, detail));
+        self.jobs.lock().unwrap().push(job.clone());
+        job
+    }
+
+    pub fn emit_job(&self, job: &Job) {
+        let state = job.state.lock().unwrap().clone();
+        let (status, detail) = match state {
+            JobState::Running => ("running", String::new()),
+            JobState::Done(d) => ("done", d),
+            JobState::Failed(d) => ("failed", d),
+            JobState::Cancelled => ("cancelled", String::new()),
+        };
+        self.emit(
+            &job.project,
+            json!({"event": "job", "project": job.project, "job": job.id, "kind": job.kind,
+                   "progress": *job.progress.lock().unwrap(), "status": status, "detail": detail}),
+        );
+    }
+
+    /// Snapshots every open project. Called before the engine quits.
+    pub fn shutdown(&self) {
+        for shared in self.open_projects() {
+            let _ = shared.lock().unwrap().snapshot();
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.jobs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|j| j.kind == "export" && j.is_running())
+    }
+}
+
+pub fn serve() -> anyhow::Result<()> {
     let socket = paths::socket();
     if let Some(dir) = socket.parent() {
         fs::create_dir_all(dir)?;
@@ -58,19 +333,18 @@ pub fn serve() -> Result<()> {
         socket.display()
     ));
 
-    let state = Arc::new(State {
-        started: Instant::now(),
-        clients: AtomicUsize::new(0),
-        last_active: Mutex::new(Instant::now()),
-    });
-    spawn_idle_watch(state.clone());
+    let engine = Arc::new(Engine::new(
+        Arc::from(scrub_media::backend()),
+        Dirs::default(),
+    ));
+    spawn_idle_watch(engine.clone());
 
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
-                let state = state.clone();
+                let engine = engine.clone();
                 thread::spawn(move || {
-                    if let Err(error) = handle(stream, &state) {
+                    if let Err(error) = connection(stream, engine) {
                         log(&format!("connection ended: {error}"));
                     }
                 });
@@ -83,7 +357,7 @@ pub fn serve() -> Result<()> {
 }
 
 /// Counts a client for as long as it is connected.
-struct ClientGuard<'a>(&'a State);
+struct ClientGuard<'a>(&'a Engine);
 
 impl Drop for ClientGuard<'_> {
     fn drop(&mut self) {
@@ -92,13 +366,15 @@ impl Drop for ClientGuard<'_> {
     }
 }
 
-fn handle(stream: UnixStream, state: &State) -> Result<()> {
-    state.clients.fetch_add(1, Ordering::SeqCst);
-    let _guard = ClientGuard(state);
-    state.touch();
+fn connection(stream: UnixStream, engine: Arc<Engine>) -> anyhow::Result<()> {
+    let engine = &engine;
+    engine.clients.fetch_add(1, Ordering::SeqCst);
+    let _guard = ClientGuard(engine.as_ref());
+    engine.touch();
 
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
+    // Responses and events share the stream, so writes take a lock.
+    let writer = Arc::new(Mutex::new(stream));
     let mut line = String::new();
 
     if reader.read_line(&mut line)? == 0 {
@@ -107,7 +383,7 @@ fn handle(stream: UnixStream, state: &State) -> Result<()> {
     let hello: ClientHello = serde_json::from_str(&line).context("first line was not a hello")?;
     if hello.hello.protocol != PROTOCOL {
         log(&format!(
-            "closing {} {}: protocol {} is not {PROTOCOL}",
+            "closing {} {}: protocol {}",
             hello.hello.client, hello.hello.version, hello.hello.protocol
         ));
         return Ok(());
@@ -117,66 +393,64 @@ fn handle(stream: UnixStream, state: &State) -> Result<()> {
         protocol: PROTOCOL,
         pid: std::process::id(),
     };
-    write_line(&mut writer, &EngineHello { hello: info })?;
+    write_line(&writer, &serde_json::to_value(EngineHello { hello: info })?)?;
 
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             return Ok(());
         }
-        state.touch();
-        let (response, quit) = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => (dispatch(&request, state), request.cmd == "quit"),
-            Err(error) => (
-                Response::error(0, "bad_args", format!("not a request: {error}"), None),
-                false,
-            ),
+        engine.touch();
+        let request = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => request,
+            Err(error) => {
+                let response =
+                    Response::error(0, "bad_args", format!("not a request: {error}"), None);
+                write_line(&writer, &serde_json::to_value(response)?)?;
+                continue;
+            }
         };
-        write_line(&mut writer, &response)?;
-        if quit {
+
+        if request.cmd == "subscribe" {
+            let project = request.project.clone().unwrap_or_else(|| "*".into());
+            let out = writer.clone();
+            engine.subscribe(
+                &project,
+                Box::new(move |event| write_line(&out, event).is_ok()),
+            );
+            write_line(
+                &writer,
+                &serde_json::to_value(Response::ok(request.id, json!({"subscribed": project})))?,
+            )?;
+            // A new subscriber gets the current state of every matching project.
+            for shared in engine.open_projects() {
+                let p = shared.lock().unwrap();
+                if project == "*" || p.name() == project {
+                    engine.emit_state(&p);
+                }
+            }
+            continue;
+        }
+
+        let response = crate::commands::handle(engine, &request);
+        write_line(&writer, &serde_json::to_value(response)?)?;
+        if request.cmd == "quit" {
             log("quit requested");
+            engine.shutdown();
             let _ = fs::remove_file(paths::socket());
             std::process::exit(0);
         }
     }
 }
 
-fn dispatch(request: &Request, state: &State) -> Response {
-    let id = request.id;
-    match request.cmd.as_str() {
-        "status" => Response::ok(
-            id,
-            json!({
-                "engine": VERSION,
-                "pid": std::process::id(),
-                "uptime_seconds": state.started.elapsed().as_secs(),
-                "clients": state.clients.load(Ordering::SeqCst),
-                "project": null,
-            }),
-        ),
-        "version" => Response::ok(id, json!({ "engine": VERSION })),
-        "ping" | "quit" => Response::ok(id, json!({})),
-        "projects" => Response::ok(id, json!({ "open": [], "recent": [] })),
-        "subscribe" => Response::ok(
-            id,
-            json!({ "subscribed": request.project.as_deref().unwrap_or("*") }),
-        ),
-        other => Response::error(
-            id,
-            "not_implemented",
-            format!("`{other}` is in the spec but not built yet"),
-            Some("see docs/spec/11-roadmap.md".into()),
-        ),
-    }
-}
-
-fn spawn_idle_watch(state: Arc<State>) {
+fn spawn_idle_watch(engine: Arc<Engine>) {
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(60));
-            let idle = state.last_active.lock().unwrap().elapsed();
-            if state.clients.load(Ordering::SeqCst) == 0 && idle > IDLE_LIMIT {
+            let idle = engine.last_active.lock().unwrap().elapsed();
+            if engine.clients.load(Ordering::SeqCst) == 0 && idle > IDLE_LIMIT && !engine.busy() {
                 log("idle for 30 minutes; quitting");
+                engine.shutdown();
                 let _ = fs::remove_file(paths::socket());
                 std::process::exit(0);
             }
@@ -184,15 +458,14 @@ fn spawn_idle_watch(state: Arc<State>) {
     });
 }
 
-fn write_line(writer: &mut UnixStream, value: &impl serde::Serialize) -> Result<()> {
+fn write_line(writer: &Mutex<UnixStream>, value: &Value) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
-    writer.write_all(&line)?;
-    Ok(())
+    writer.lock().unwrap().write_all(&line)
 }
 
 /// Appends one line to ~/Library/Logs/Scrub/engine.log.
-fn log(message: &str) {
+pub fn log(message: &str) {
     let path = paths::logs_dir().join("engine.log");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let secs = std::time::SystemTime::now()

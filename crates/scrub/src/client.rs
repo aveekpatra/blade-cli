@@ -105,7 +105,7 @@ fn request(id: u64, cmd: &str, args: Value) -> Request {
 }
 
 fn handshake(stream: UnixStream) -> Result<Connection> {
-    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    // No read timeout: exports with --wait and `wait` can take minutes.
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let hello = ClientHello {

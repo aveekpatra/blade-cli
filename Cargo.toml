@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 scrub-core = { path = "crates/scrub-core" }
+scrub-media = { path = "crates/scrub-media" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }

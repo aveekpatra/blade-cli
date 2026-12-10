@@ -16,6 +16,9 @@ pub enum Error {
     RevConflict { expected: u64, actual: u64 },
     #[error("{0}")]
     Io(String),
+    /// Any other code from docs/spec/08-protocol.md, like `project_locked`.
+    #[error("{message}")]
+    Coded { code: &'static str, message: String },
 }
 
 impl Error {
@@ -27,6 +30,16 @@ impl Error {
             Error::NotFound(_) => "not_found",
             Error::RevConflict { .. } => "rev_conflict",
             Error::Io(_) => "io",
+            Error::Coded { code, .. } => code,
+        }
+    }
+}
+
+impl Error {
+    pub fn coded(code: &'static str, message: impl Into<String>) -> Error {
+        Error::Coded {
+            code,
+            message: message.into(),
         }
     }
 }

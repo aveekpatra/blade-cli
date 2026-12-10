@@ -14,9 +14,17 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
-    /// First entry of every journal.
+    /// First entry of every journal. With `auto`, the first video imported
+    /// sets the frame rate and size through `Conform`.
     Create {
         name: String,
+        fps: Fps,
+        size: Size,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto: bool,
+    },
+    /// Sets the frame rate and size from the first video. Only before any import.
+    Conform {
         fps: Fps,
         size: Size,
     },
@@ -87,6 +95,11 @@ pub enum Op {
     },
     Resize {
         size: Size,
+    },
+    Relink {
+        source: String,
+        path: String,
+        fingerprint: crate::model::Fingerprint,
     },
 }
 
@@ -238,14 +251,31 @@ impl Editor {
 fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>) -> Result<String> {
     let fps = p.fps;
     let summary = match op {
-        Op::Create { name, fps, size } => {
+        Op::Create {
+            name,
+            fps,
+            size,
+            auto,
+        } => {
             if p.rev != 0 {
                 return Err(Error::BadArgs("create must be the first change".into()));
             }
             p.name = name.clone();
             p.fps = *fps;
             p.size = *size;
+            p.auto_format = *auto;
             format!("create {name}, {fps} fps, {size}")
+        }
+        Op::Conform { fps, size } => {
+            if !p.sources.is_empty() {
+                return Err(Error::BadArgs(
+                    "the frame rate is fixed once footage is in".into(),
+                ));
+            }
+            p.fps = *fps;
+            p.size = *size;
+            p.auto_format = false;
+            format!("conform to {fps} fps, {size}")
         }
         Op::Split { at } => {
             let len = p.timeline.len();
@@ -386,6 +416,21 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
             p.size = *size;
             format!("resize to {size}")
         }
+        Op::Relink {
+            source,
+            path,
+            fingerprint,
+        } => {
+            let s = p
+                .sources
+                .iter_mut()
+                .find(|s| &s.id == source)
+                .ok_or_else(|| Error::NotFound(format!("no source `{source}`")))?;
+            s.path = path.clone();
+            s.fingerprint = fingerprint.clone();
+            s.status = crate::model::SourceStatus::Ok;
+            format!("relink {source} to {path}")
+        }
     };
     Ok(summary)
 }
@@ -445,6 +490,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
             },
+            auto: false,
         }])
         .unwrap();
         e.apply(Op::AddSource {
@@ -562,6 +608,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                 },
+                auto: false,
             },
             Op::AddSource {
                 source: source("s1", 300),

@@ -23,6 +23,9 @@ pub struct Project {
     pub timeline: Timeline,
     pub markers: Vec<Marker>,
     pub ids: Ids,
+    /// No frame rate was given at creation: the first video sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_format: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +179,7 @@ impl Project {
             timeline: Timeline::default(),
             markers: Vec::new(),
             ids: Ids::default(),
+            auto_format: false,
         }
     }
 

@@ -159,6 +159,7 @@ dependencies = [
  "anyhow",
  "clap",
  "scrub-core",
+ "scrub-media",
  "serde",
  "serde_json",
 ]
