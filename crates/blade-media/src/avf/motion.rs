@@ -1,6 +1,7 @@
 //! How much the picture changes between samples, for finding still
 //! stretches and screen changes. Frames decode small and compare as gray.
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::ops::Range;
 use std::path::Path;
@@ -78,13 +79,60 @@ fn worker(path: &Path, samples: Range<usize>, step: f64, height: usize) -> Resul
             .clone()
             .map(|i| source.time_at(i as f64 * step))
             .collect();
-        let mut grays: Vec<Vec<u8>> = vec![Vec::new(); times.len()];
+        let mut diffs = Diffs::new(times.len());
         generate(&generator, &times, |i, image| {
-            grays[i] = gray(&image, WIDTH, height)?;
+            diffs.add(i, gray(&image, WIDTH, height)?);
             Ok(())
         })?;
-        Ok(grays.windows(2).map(|w| changed(&w[0], &w[1])).collect())
+        Ok(diffs.finish())
     })
+}
+
+/// Compares neighboring samples as they arrive, keeping only the last one
+/// compared plus any that came early, so memory stays at a few frames
+/// however long the stretch is.
+struct Diffs {
+    /// The sample the next one is compared with, once it has arrived.
+    previous: Option<Vec<u8>>,
+    /// Index of the next sample to compare.
+    next: usize,
+    /// Samples that arrived before the ones ahead of them.
+    early: BTreeMap<usize, Vec<u8>>,
+    out: Vec<f32>,
+}
+
+impl Diffs {
+    fn new(samples: usize) -> Diffs {
+        Diffs {
+            previous: None,
+            next: 0,
+            early: BTreeMap::new(),
+            out: Vec::with_capacity(samples.saturating_sub(1)),
+        }
+    }
+
+    fn add(&mut self, index: usize, gray: Vec<u8>) {
+        if index != self.next {
+            self.early.insert(index, gray);
+            return;
+        }
+        let mut current = gray;
+        loop {
+            if let Some(previous) = &self.previous {
+                self.out.push(changed(previous, &current));
+            }
+            self.previous = Some(current);
+            self.next += 1;
+            match self.early.remove(&self.next) {
+                Some(gray) => current = gray,
+                None => break,
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<f32> {
+        self.out
+    }
 }
 
 /// `image` scaled to `width` x `height` as 8-bit gray.
@@ -124,4 +172,45 @@ fn changed(a: &[u8], b: &[u8]) -> f32 {
         .filter(|(x, y)| x.abs_diff(**y) > THRESHOLD)
         .count();
     moved as f32 / a.len() as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames() -> Vec<Vec<u8>> {
+        (0..9u8)
+            .map(|i| {
+                (0..64u8)
+                    .map(|p| p.wrapping_mul(i).wrapping_add(i * 30))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn all_at_once(grays: &[Vec<u8>]) -> Vec<f32> {
+        grays.windows(2).map(|w| changed(&w[0], &w[1])).collect()
+    }
+
+    #[test]
+    fn diffs_in_order_match_comparing_all_at_once() {
+        let grays = frames();
+        let mut diffs = Diffs::new(grays.len());
+        for (i, gray) in grays.iter().enumerate() {
+            diffs.add(i, gray.clone());
+        }
+        assert_eq!(diffs.finish(), all_at_once(&grays));
+    }
+
+    #[test]
+    fn diffs_out_of_order_match_comparing_all_at_once() {
+        let grays = frames();
+        let order = [2, 0, 1, 5, 3, 4, 8, 7, 6];
+        let mut diffs = Diffs::new(grays.len());
+        for &i in &order {
+            diffs.add(i, grays[i].clone());
+        }
+        assert!(diffs.early.is_empty());
+        assert_eq!(diffs.finish(), all_at_once(&grays));
+    }
 }

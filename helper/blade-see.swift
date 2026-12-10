@@ -55,8 +55,17 @@ struct BladeSee {
 
     // MARK: Text on screen
 
+    /// Frames decoded ahead of recognition, at most. Bounds memory: a
+    /// full-size frame is several MB.
+    static let decodeWindow = 8
+    /// Vision reads running at once. On an M1 Pro, 300 frames of a 1080p
+    /// recording took 18 s with 4, 13.6 s with 6 and 12 s with 8 (282 MB).
+    static let readers = 8
+
     /// Decodes each frame at full size and reads its text with Vision's
-    /// accurate recognizer. Four frames are read at a time.
+    /// accurate recognizer. Frames decode in time order in windows of
+    /// `decodeWindow`, while up to `readers` frames are read, so the decoder
+    /// and Vision work at the same time. Results print in time order.
     static func readText(_ url: URL, times: [Double]) async throws {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -69,30 +78,51 @@ struct BladeSee {
         generator.requestedTimeToleranceAfter = .zero
 
         let sorted = times.sorted()
-        var done = 0
-        var index = 0
-        while index < sorted.count {
-            let batch = Array(sorted[index..<min(index + 4, sorted.count)])
-            index += batch.count
-            var images: [(Double, CGImage)] = []
-            for t in batch {
-                let time = CMTime(seconds: start + t, preferredTimescale: 600)
-                let (image, _) = try await generator.image(at: time)
-                images.append((t, image))
-            }
-            let results = try await withThrowingTaskGroup(of: (Double, [[String: Any]]).self) { group in
-                for (t, image) in images {
-                    group.addTask { (t, try await lines(in: image)) }
+        let requested = sorted.map { CMTime(seconds: start + $0, preferredTimescale: 600) }
+        try await withThrowingTaskGroup(of: (Int, [[String: Any]]).self) { group in
+            var running = 0
+            var finished: [Int: [[String: Any]]] = [:]
+            var emitted = 0
+            // Prints every result that is next in time order.
+            func flush() {
+                while let lines = finished.removeValue(forKey: emitted) {
+                    emit(["t": rounded(sorted[emitted]), "lines": lines])
+                    emitted += 1
+                    // Progress after every 4 results, as before readers ran at once.
+                    if emitted % 4 == 0 || emitted == sorted.count {
+                        emit(["progress": rounded(Double(emitted) / Double(sorted.count))])
+                    }
                 }
-                var all: [(Double, [[String: Any]])] = []
-                for try await result in group { all.append(result) }
-                return all.sorted { $0.0 < $1.0 }
             }
-            for (t, lines) in results {
-                emit(["t": rounded(t), "lines": lines])
-                done += 1
+            func collect() async throws {
+                if let (index, lines) = try await group.next() {
+                    running -= 1
+                    finished[index] = lines
+                    flush()
+                }
             }
-            emit(["progress": rounded(Double(done) / Double(sorted.count))])
+            var first = 0
+            while first < requested.count {
+                let window = first..<min(first + decodeWindow, requested.count)
+                // Results come back keyed by the requested time.
+                var slots: [Int64: [Int]] = [:]
+                for index in window.reversed() { slots[requested[index].value, default: []].append(index) }
+                for await result in generator.images(for: Array(requested[window])) {
+                    let (asked, image): (CMTime, CGImage)
+                    switch result {
+                    case let .success(requestedTime, cgImage, _): (asked, image) = (requestedTime, cgImage)
+                    case let .failure(_, error): throw error
+                    }
+                    guard let index = slots[asked.value]?.popLast() else {
+                        fail("got a frame nobody asked for at \(asked.seconds)")
+                    }
+                    while running >= readers { try await collect() }
+                    group.addTask { (index, try await lines(in: image)) }
+                    running += 1
+                }
+                first = window.upperBound
+            }
+            while running > 0 { try await collect() }
         }
     }
 
@@ -100,7 +130,8 @@ struct BladeSee {
     static func lines(in image: CGImage) async throws -> [[String: Any]] {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
+        // Off: correction is slower and rewrites code, paths and names.
+        request.usesLanguageCorrection = false
         let observations = try await request.perform(on: image)
         return observations.compactMap { observation in
             guard let best = observation.topCandidates(1).first else { return nil }

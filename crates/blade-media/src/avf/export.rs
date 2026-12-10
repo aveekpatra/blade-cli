@@ -1,37 +1,57 @@
-//! Export: an AVMutableComposition of the pieces, written by an
-//! AVAssetExportSession, either passed through or re-encoded.
+//! Export: an AVMutableComposition of the pieces. Copy and ProRes are
+//! written by an AVAssetExportSession. H.264 and HEVC are read back with an
+//! AVAssetReader and written by an AVAssetWriter on the hardware encoder, at
+//! a bit rate tied to the source's.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_av_foundation::{
-    AVAssetExportPreset640x480, AVAssetExportPreset960x540, AVAssetExportPreset1280x720,
-    AVAssetExportPreset1920x1080, AVAssetExportPresetAppleProRes422LPCM,
-    AVAssetExportPresetHEVC1920x1080, AVAssetExportPresetHEVCHighestQuality,
-    AVAssetExportPresetHighestQuality, AVAssetExportPresetPassthrough, AVAssetExportSession,
-    AVAssetExportSessionStatus, AVAssetTrack, AVFileType, AVFileTypeAppleM4V, AVFileTypeMPEG4,
-    AVFileTypeQuickTimeMovie, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo,
-    AVMutableComposition, AVMutableCompositionTrack, AVMutableVideoComposition,
+    AVAssetExportPresetAppleProRes422LPCM, AVAssetExportPresetPassthrough, AVAssetExportSession,
+    AVAssetExportSessionStatus, AVAssetReader, AVAssetReaderAudioMixOutput, AVAssetReaderOutput,
+    AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetReaderVideoCompositionOutput,
+    AVAssetTrack, AVAssetWriter, AVAssetWriterInput, AVAssetWriterStatus, AVFileType,
+    AVFileTypeAppleM4V, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaType, AVMediaTypeAudio,
+    AVMediaTypeVideo, AVMutableComposition, AVMutableCompositionTrack, AVMutableVideoComposition,
     AVMutableVideoCompositionInstruction, AVMutableVideoCompositionLayerInstruction,
-    AVVideoCompositionInstructionProtocol,
+    AVVideoAllowFrameReorderingKey, AVVideoAverageBitRateKey, AVVideoCodecKey,
+    AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCompositionInstructionProtocol,
+    AVVideoCompressionPropertiesKey, AVVideoEncoderSpecificationKey,
+    AVVideoExpectedSourceFrameRateKey, AVVideoHeightKey, AVVideoMaxKeyFrameIntervalDurationKey,
+    AVVideoProfileLevelH264HighAutoLevel, AVVideoProfileLevelKey, AVVideoWidthKey,
 };
 use objc2_core_foundation::{CGAffineTransform, CGSize};
-use objc2_core_media::{CMTime, CMTimeRange};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_core_media::{CMTime, CMTimeRange, kCMTimeZero};
+use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL, ns_string};
 
 use super::source::{Source, display_size, ns_error, seconds};
-use crate::{Codec, Container, ExportPlan, MediaError, Quality, Result};
+use crate::{Codec, Container, ExportPiece, ExportPlan, MediaError, Quality, Result};
 
 /// How often progress is reported.
 const POLL: Duration = Duration::from_millis(100);
+/// Pieces this close (seconds) count as touching.
+const TOUCHING: f64 = 1e-6;
+/// Audio in re-encodes: AAC, 48 kHz stereo.
+const AUDIO_RATE: f64 = 48_000.0;
+const AUDIO_CHANNELS: i64 = 2;
+const AUDIO_BIT_RATE: i64 = 192_000;
+/// 4:2:0 frames, video range and full range.
+const VIDEO_RANGE: u32 = u32::from_be_bytes(*b"420v");
+const FULL_RANGE: u32 = u32::from_be_bytes(*b"420f");
+const FORMAT_LPCM: u32 = u32::from_be_bytes(*b"lpcm");
+const FORMAT_AAC: u32 = u32::from_be_bytes(*b"aac ");
 
 /// One piece placed in the composition.
-struct Placed {
-    source: Source,
+struct Placed<'a> {
+    source: &'a Source,
+    path: &'a Path,
     /// Where it sits in the output.
     at: CMTimeRange,
 }
@@ -40,15 +60,27 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     if plan.pieces.is_empty() {
         return Err(MediaError::Media("nothing to export".into()));
     }
+    let pieces = merge(&plan.pieces);
+    // One Source per file, however many pieces come from it.
+    let mut sources: HashMap<PathBuf, Source> = HashMap::new();
+    for piece in &pieces {
+        if !sources.contains_key(&piece.path) {
+            sources.insert(piece.path.clone(), Source::open(&piece.path)?);
+        }
+    }
     let composition = unsafe { AVMutableComposition::composition() };
-    let placed = build(&composition, plan)?;
-    let session = session(&composition, plan, &placed)?;
-    // AVAssetExportSession refuses to overwrite. The engine owns this path
-    // (it is the `.partial` file), so a leftover from a failed run can go.
+    let placed = build(&composition, plan, &pieces, &sources)?;
+    // Neither AVAssetExportSession nor AVAssetWriter overwrites. The engine
+    // owns this path (it is the `.partial` file), so a leftover from a failed
+    // run can go.
     if plan.out.exists() {
         std::fs::remove_file(&plan.out)
             .map_err(|e| MediaError::Media(format!("{}: {e}", plan.out.display())))?;
     }
+    if matches!(plan.codec, Codec::H264 | Codec::Hevc) {
+        return encode(&composition, plan, &placed, progress);
+    }
+    let session = session(&composition, plan, &placed)?;
     let url = file_url(&plan.out)?;
     unsafe {
         session.setOutputURL(Some(&url));
@@ -57,8 +89,32 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     run(&session, progress)
 }
 
+/// Joins pieces that carry on from each other: same file, same muting, and
+/// the next one starts where the last one ended. One longer insert decodes
+/// straight through instead of restarting at the cut.
+fn merge(pieces: &[ExportPiece]) -> Vec<ExportPiece> {
+    let mut merged: Vec<ExportPiece> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        if let Some(last) = merged.last_mut()
+            && last.path == piece.path
+            && last.muted == piece.muted
+            && (piece.start - last.end).abs() < TOUCHING
+        {
+            last.end = piece.end;
+            continue;
+        }
+        merged.push(piece.clone());
+    }
+    merged
+}
+
 /// Inserts each piece's video, and audio unless muted, one after another.
-fn build(composition: &AVMutableComposition, plan: &ExportPlan) -> Result<Vec<Placed>> {
+fn build<'a>(
+    composition: &AVMutableComposition,
+    plan: &ExportPlan,
+    pieces: &'a [ExportPiece],
+    sources: &'a HashMap<PathBuf, Source>,
+) -> Result<Vec<Placed<'a>>> {
     let video = add_track(composition, unsafe { AVMediaTypeVideo })?;
     let audio = if plan.audio {
         Some(add_track(composition, unsafe { AVMediaTypeAudio })?)
@@ -66,10 +122,10 @@ fn build(composition: &AVMutableComposition, plan: &ExportPlan) -> Result<Vec<Pl
         None
     };
     let mut cursor = unsafe { CMTime::new(0, 1) };
-    let mut placed = Vec::with_capacity(plan.pieces.len());
+    let mut placed = Vec::with_capacity(pieces.len());
     let mut any_audio = false;
-    for piece in &plan.pieces {
-        let source = Source::open(&piece.path)?;
+    for piece in pieces {
+        let source = &sources[&piece.path];
         let source_video = source.video(&piece.path)?;
         let from = source.time_at(piece.start);
         let to = source.time_at(piece.end);
@@ -85,7 +141,11 @@ fn build(composition: &AVMutableComposition, plan: &ExportPlan) -> Result<Vec<Pl
         }
         let at = unsafe { CMTimeRange::new(cursor, range.duration) };
         cursor = unsafe { cursor.add(range.duration) };
-        placed.push(Placed { source, at });
+        placed.push(Placed {
+            source,
+            path: &piece.path,
+            at,
+        });
     }
     // An empty audio track can make the export fail; leave it out instead.
     if let (Some(audio), false) = (&audio, any_audio) {
@@ -94,7 +154,7 @@ fn build(composition: &AVMutableComposition, plan: &ExportPlan) -> Result<Vec<Pl
     // Passthrough keeps the first piece's rotation as the output's display
     // matrix. Re-encodes apply rotation in the video composition instead.
     if plan.codec == Codec::Copy {
-        let first = placed[0].source.video(&plan.pieces[0].path)?;
+        let first = placed[0].source.video(placed[0].path)?;
         unsafe { video.setPreferredTransform(first.preferredTransform()) };
     }
     Ok(placed)
@@ -110,12 +170,19 @@ fn add_track(
         .ok_or_else(|| MediaError::Media("could not add a track to the composition".into()))
 }
 
+/// The export session for copy (passthrough) and ProRes.
 fn session(
     composition: &AVMutableComposition,
     plan: &ExportPlan,
     placed: &[Placed],
 ) -> Result<Retained<AVAssetExportSession>> {
-    let preset = preset(plan);
+    let preset = unsafe {
+        if plan.codec == Codec::ProRes {
+            AVAssetExportPresetAppleProRes422LPCM
+        } else {
+            AVAssetExportPresetPassthrough
+        }
+    };
     let session =
         unsafe { AVAssetExportSession::exportSessionWithAsset_presetName(composition, preset) }
             .ok_or_else(|| {
@@ -123,40 +190,11 @@ fn session(
                     "this media cannot be exported with preset {preset}"
                 ))
             })?;
-    // Always set a video composition when re-encoding: without one, the
-    // H.264 presets pass H.264 samples through untouched, and `--codec h264`
-    // exists precisely to bake the cuts into newly encoded frames.
     if plan.codec != Codec::Copy {
         let video = video_composition(composition, plan, placed)?;
         unsafe { session.setVideoComposition(Some(&video)) };
     }
     Ok(session)
-}
-
-/// The export preset for the codec and quality. H.264 high is the highest
-/// quality preset at the project size; medium and small step down a size
-/// preset, which also lowers the bit rate.
-fn preset(plan: &ExportPlan) -> &'static NSString {
-    unsafe {
-        match plan.codec {
-            Codec::Copy => AVAssetExportPresetPassthrough,
-            Codec::ProRes => AVAssetExportPresetAppleProRes422LPCM,
-            Codec::Hevc => match plan.quality {
-                Quality::High => AVAssetExportPresetHEVCHighestQuality,
-                _ if plan.height > 1080 => AVAssetExportPresetHEVC1920x1080,
-                _ => AVAssetExportPresetHEVCHighestQuality,
-            },
-            Codec::H264 => match (plan.quality, plan.height.min(plan.width)) {
-                (Quality::High, _) => AVAssetExportPresetHighestQuality,
-                (Quality::Medium, h) if h > 1080 => AVAssetExportPreset1920x1080,
-                (Quality::Medium, h) if h > 720 => AVAssetExportPreset1280x720,
-                (Quality::Medium, h) if h > 540 => AVAssetExportPreset960x540,
-                (Quality::Small, h) if h > 1080 => AVAssetExportPreset1280x720,
-                (Quality::Small, h) if h > 720 => AVAssetExportPreset960x540,
-                _ => AVAssetExportPreset640x480,
-            },
-        }
-    }
 }
 
 /// Renders at the project size, each piece rotated upright and scaled to fit
@@ -166,12 +204,13 @@ fn video_composition(
     plan: &ExportPlan,
     placed: &[Placed],
 ) -> Result<Retained<AVMutableVideoComposition>> {
-    let track = composition_video(composition)?;
+    let track = composition_track(composition, unsafe { AVMediaTypeVideo })?
+        .ok_or_else(|| MediaError::Media("composition has no video track".into()))?;
     let render = CGSize::new(plan.width as f64, plan.height as f64);
     let mut instructions: Vec<Retained<ProtocolObject<dyn AVVideoCompositionInstructionProtocol>>> =
         Vec::new();
-    for (piece, place) in plan.pieces.iter().zip(placed) {
-        let source_video = place.source.video(&piece.path)?;
+    for place in placed {
+        let source_video = place.source.video(place.path)?;
         let layer = unsafe {
             AVMutableVideoCompositionLayerInstruction::videoCompositionLayerInstructionWithAssetTrack(&track)
         };
@@ -187,7 +226,7 @@ fn video_composition(
         instructions.push(ProtocolObject::from_retained(instruction));
     }
     let video = unsafe { AVMutableVideoComposition::videoComposition() };
-    let first = placed[0].source.video(&plan.pieces[0].path)?;
+    let first = placed[0].source.video(placed[0].path)?;
     unsafe {
         video.setRenderSize(render);
         video.setFrameDuration(frame_duration(first));
@@ -196,16 +235,14 @@ fn video_composition(
     Ok(video)
 }
 
-fn composition_video(
+fn composition_track(
     composition: &AVMutableComposition,
-) -> Result<Retained<AVMutableCompositionTrack>> {
-    let kind = unsafe { AVMediaTypeVideo }
-        .ok_or_else(|| MediaError::Media("no video media type".into()))?;
+    kind: Option<&'static AVMediaType>,
+) -> Result<Option<Retained<AVMutableCompositionTrack>>> {
+    let kind = kind.ok_or_else(|| MediaError::Media("AVFoundation media type missing".into()))?;
     #[allow(deprecated)]
     let tracks = unsafe { composition.tracksWithMediaType(kind) };
-    tracks
-        .firstObject()
-        .ok_or_else(|| MediaError::Media("composition has no video track".into()))
+    Ok(tracks.firstObject())
 }
 
 /// The track's display matrix, then a uniform scale to fit `render`, then a
@@ -297,4 +334,492 @@ fn run(session: &AVAssetExportSession, progress: &dyn Fn(f32) -> bool) -> Result
         Some(error) => ns_error(&error),
         None => MediaError::Media("export failed".into()),
     })
+}
+
+// H.264 and HEVC: AVAssetReader into AVAssetWriter.
+
+/// Bit rate in bits per second for a re-encode. `source` is the source's
+/// own data rate scaled to the output size. `high` gives 1.5x the source,
+/// `medium` 1x, `small` 0.6x, never below a floor for the output size, so a
+/// near-empty source still looks clean, and never above 15x that floor.
+fn bit_rate(source: f64, width: u32, height: u32, quality: Quality) -> f64 {
+    let floor = match width.min(height) {
+        0..=480 => 800_000.0,
+        481..=720 => 1_200_000.0,
+        721..=1080 => 1_600_000.0,
+        1081..=1440 => 3_000_000.0,
+        _ => 6_000_000.0,
+    };
+    let multiplier = match quality {
+        Quality::High => 1.5,
+        Quality::Medium => 1.0,
+        Quality::Small => 0.6,
+    };
+    let source = if source.is_finite() { source } else { 0.0 };
+    (source.max(floor) * multiplier).min(floor * 15.0)
+}
+
+/// The highest data rate among the sources, each scaled down by how much
+/// smaller the output is than the source.
+fn source_rate(plan: &ExportPlan, placed: &[Placed]) -> Result<f64> {
+    let out = plan.width as f64 * plan.height as f64;
+    let mut rate: f64 = 0.0;
+    for place in placed {
+        let track = place.source.video(place.path)?;
+        let (bits, size) = unsafe { (track.estimatedDataRate() as f64, track.naturalSize()) };
+        let pixels = (size.width * size.height).max(1.0);
+        rate = rate.max(bits * (out / pixels).min(1.0));
+    }
+    Ok(rate)
+}
+
+/// Whether any piece needs rotating or scaling. If none does, the reader
+/// hands over decoded frames as they are, which skips a compositing pass.
+fn needs_render(plan: &ExportPlan, placed: &[Placed]) -> Result<bool> {
+    for place in placed {
+        let track = place.source.video(place.path)?;
+        let (size, t) = unsafe { (track.naturalSize(), track.preferredTransform()) };
+        let upright = t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0;
+        let placed_at_origin = t.tx == 0.0 && t.ty == 0.0;
+        let same_size = size.width == plan.width as f64 && size.height == plan.height as f64;
+        if !(upright && placed_at_origin && same_size) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn number(value: f64) -> Retained<NSNumber> {
+    NSNumber::new_f64(value)
+}
+
+fn int(value: i64) -> Retained<NSNumber> {
+    NSNumber::new_i64(value)
+}
+
+fn yes(value: bool) -> Retained<NSNumber> {
+    NSNumber::new_bool(value)
+}
+
+fn key(key: Option<&'static NSString>) -> Result<&'static NSString> {
+    key.ok_or_else(|| MediaError::Media("AVFoundation settings key missing".into()))
+}
+
+/// A settings dictionary from (key, value) pairs.
+fn settings(entries: &[(&NSString, &AnyObject)]) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let keys: Vec<&NSString> = entries.iter().map(|(k, _)| *k).collect();
+    let values: Vec<&AnyObject> = entries.iter().map(|(_, v)| *v).collect();
+    NSDictionary::from_slices(&keys, &values)
+}
+
+/// Writer settings for the video: hardware encoder required, speed over
+/// quality when `fast`, no frame reordering, a bit rate tied to the source.
+fn video_settings(
+    plan: &ExportPlan,
+    placed: &[Placed],
+    fast: bool,
+) -> Result<Retained<NSDictionary<NSString, AnyObject>>> {
+    let codec = unsafe {
+        match plan.codec {
+            Codec::Hevc => AVVideoCodecTypeHEVC,
+            _ => AVVideoCodecTypeH264,
+        }
+    };
+    let codec = key(codec)?;
+    let rate = bit_rate(
+        source_rate(plan, placed)?,
+        plan.width,
+        plan.height,
+        plan.quality,
+    );
+    let first = placed[0].source.video(placed[0].path)?;
+    let fps = 1.0 / seconds(frame_duration(first)).max(1e-3);
+
+    let bits = int(rate.round() as i64);
+    let (fps, no, keyframes, speed) = (number(fps.round()), yes(false), number(4.0), yes(true));
+    let mut compression: Vec<(&NSString, &AnyObject)> = vec![
+        (key(unsafe { AVVideoAverageBitRateKey })?, &bits),
+        (key(unsafe { AVVideoExpectedSourceFrameRateKey })?, &fps),
+        (key(unsafe { AVVideoAllowFrameReorderingKey })?, &no),
+        (
+            key(unsafe { AVVideoMaxKeyFrameIntervalDurationKey })?,
+            &keyframes,
+        ),
+    ];
+    if fast {
+        // kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality
+        compression.push((ns_string!("PrioritizeEncodingSpeedOverQuality"), &speed));
+    }
+    if plan.codec == Codec::H264 {
+        let profile = key(unsafe { AVVideoProfileLevelH264HighAutoLevel })?;
+        compression.push((key(unsafe { AVVideoProfileLevelKey })?, profile));
+    }
+    let compression = settings(&compression);
+    let required = yes(true);
+    // kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder
+    let encoder = settings(&[(
+        ns_string!("RequireHardwareAcceleratedVideoEncoder"),
+        &required,
+    )]);
+    let (width, height) = (int(plan.width as i64), int(plan.height as i64));
+    Ok(settings(&[
+        (key(unsafe { AVVideoCodecKey })?, codec),
+        (key(unsafe { AVVideoWidthKey })?, &width),
+        (key(unsafe { AVVideoHeightKey })?, &height),
+        (
+            key(unsafe { AVVideoCompressionPropertiesKey })?,
+            &compression,
+        ),
+        (key(unsafe { AVVideoEncoderSpecificationKey })?, &encoder),
+    ]))
+}
+
+/// Decoded frames as 4:2:0 in either range: the decoder picks the one it
+/// makes natively, and the hardware encoder takes both. Asking for one
+/// range only costs a conversion per frame when the source is in the other
+/// (video range from a full-range 1080p60 source decodes about 6x slower).
+fn pixel_settings() -> Retained<NSDictionary<NSString, AnyObject>> {
+    let formats = NSArray::from_retained_slice(&[int(VIDEO_RANGE as i64), int(FULL_RANGE as i64)]);
+    // kCVPixelBufferPixelFormatTypeKey
+    settings(&[(ns_string!("PixelFormatType"), &formats)])
+}
+
+/// Decoded audio: 16-bit interleaved PCM, 48 kHz stereo, mixed by the reader.
+fn pcm_settings() -> Retained<NSDictionary<NSString, AnyObject>> {
+    let (format, rate, channels) = (
+        int(FORMAT_LPCM as i64),
+        number(AUDIO_RATE),
+        int(AUDIO_CHANNELS),
+    );
+    let (depth, no) = (int(16), yes(false));
+    settings(&[
+        (ns_string!("AVFormatIDKey"), &format),
+        (ns_string!("AVSampleRateKey"), &rate),
+        (ns_string!("AVNumberOfChannelsKey"), &channels),
+        (ns_string!("AVLinearPCMBitDepthKey"), &depth),
+        (ns_string!("AVLinearPCMIsFloatKey"), &no),
+        (ns_string!("AVLinearPCMIsBigEndianKey"), &no),
+        (ns_string!("AVLinearPCMIsNonInterleaved"), &no),
+    ])
+}
+
+fn aac_settings() -> Retained<NSDictionary<NSString, AnyObject>> {
+    let (format, rate, channels) = (
+        int(FORMAT_AAC as i64),
+        number(AUDIO_RATE),
+        int(AUDIO_CHANNELS),
+    );
+    let bits = int(AUDIO_BIT_RATE);
+    settings(&[
+        (ns_string!("AVFormatIDKey"), &format),
+        (ns_string!("AVSampleRateKey"), &rate),
+        (ns_string!("AVNumberOfChannelsKey"), &channels),
+        (ns_string!("AVEncoderBitRateKey"), &bits),
+    ])
+}
+
+/// Reads the composition and writes it with the hardware encoder. Video
+/// and audio each run on their own thread; this one reports progress about
+/// ten times a second and cancels when `progress` returns false.
+fn encode(
+    composition: &AVMutableComposition,
+    plan: &ExportPlan,
+    placed: &[Placed],
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<()> {
+    let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(composition) }
+        .map_err(|e| ns_error(&e))?;
+    let video_track = composition_track(composition, unsafe { AVMediaTypeVideo })?
+        .ok_or_else(|| MediaError::Media("composition has no video track".into()))?;
+    let pixels = pixel_settings();
+    let video_output: Retained<AVAssetReaderOutput> = if needs_render(plan, placed)? {
+        let tracks = NSArray::from_slice(&[&**video_track as &AVAssetTrack]);
+        let output = unsafe {
+            AVAssetReaderVideoCompositionOutput::assetReaderVideoCompositionOutputWithVideoTracks_videoSettings(
+                &tracks,
+                Some(&pixels),
+            )
+        };
+        let video = video_composition(composition, plan, placed)?;
+        unsafe { output.setVideoComposition(Some(&video)) };
+        Retained::into_super(output)
+    } else {
+        let output = unsafe {
+            AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                &video_track,
+                Some(&pixels),
+            )
+        };
+        Retained::into_super(output)
+    };
+    let audio_track = if plan.audio {
+        composition_track(composition, unsafe { AVMediaTypeAudio })?
+    } else {
+        None
+    };
+    let audio_output: Option<Retained<AVAssetReaderOutput>> = audio_track.map(|track| {
+        let tracks = NSArray::from_slice(&[&**track as &AVAssetTrack]);
+        let output = unsafe {
+            AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
+                &tracks,
+                Some(&pcm_settings()),
+            )
+        };
+        Retained::into_super(output)
+    });
+
+    let url = file_url(&plan.out)?;
+    let writer = unsafe {
+        AVAssetWriter::assetWriterWithURL_fileType_error(&url, file_type(plan.container)?)
+    }
+    .map_err(|e| ns_error(&e))?;
+    let video_kind = key(unsafe { AVMediaTypeVideo })?;
+    // AVAssetWriterInput throws (which aborts) on settings the encoder
+    // refuses, so ask first. Some encoders refuse the speed hint; go on
+    // without it rather than fail.
+    let can_apply = |settings: &NSDictionary<NSString, AnyObject>| unsafe {
+        writer.canApplyOutputSettings_forMediaType(Some(settings), video_kind)
+    };
+    let video_settings = match video_settings(plan, placed, true)? {
+        fast if can_apply(&fast) => fast,
+        _ => video_settings(plan, placed, false)?,
+    };
+    if !can_apply(&video_settings) {
+        return Err(MediaError::Media(
+            "this Mac's hardware encoder cannot write these settings".into(),
+        ));
+    }
+    let video_input = unsafe {
+        AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+            video_kind,
+            Some(&video_settings),
+        )
+    };
+    let mut pumps = vec![(video_output, video_input, true)];
+    if let Some(output) = audio_output {
+        let input = unsafe {
+            AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                key(AVMediaTypeAudio)?,
+                Some(&aac_settings()),
+            )
+        };
+        pumps.push((output, input, false));
+    }
+    for (output, input, _) in &pumps {
+        unsafe {
+            output.setAlwaysCopiesSampleData(false);
+            input.setExpectsMediaDataInRealTime(false);
+            if !reader.canAddOutput(output) || !writer.canAddInput(input) {
+                return Err(MediaError::Media("could not set up the encoder".into()));
+            }
+            reader.addOutput(output);
+            writer.addInput(input);
+        }
+    }
+
+    if !unsafe { reader.startReading() } {
+        return Err(failure(
+            unsafe { reader.error() },
+            "could not read the timeline",
+        ));
+    }
+    if !unsafe { writer.startWriting() } {
+        unsafe { reader.cancelReading() };
+        return Err(failure(
+            unsafe { writer.error() },
+            "could not start the encoder",
+        ));
+    }
+    unsafe { writer.startSessionAtSourceTime(kCMTimeZero) };
+
+    let total = placed.last().map_or(0.0, |last| {
+        seconds(last.at.start) + seconds(last.at.duration)
+    });
+    let stop = AtomicBool::new(false);
+    let at = AtomicU64::new(0f64.to_bits());
+    let mut cancelled = false;
+    let all_ok = thread::scope(|scope| {
+        let handles: Vec<_> = pumps
+            .iter()
+            .map(|(output, input, is_video)| {
+                let pump = Pump {
+                    output,
+                    input,
+                    at: is_video.then_some(&at),
+                    stop: &stop,
+                };
+                scope.spawn(move || autoreleasepool(|_| pump.run()))
+            })
+            .collect();
+        let mut last = Instant::now();
+        while !handles.iter().all(|h| h.is_finished()) {
+            thread::sleep(Duration::from_millis(10));
+            if last.elapsed() >= POLL {
+                last = Instant::now();
+                let share = (f64::from_bits(at.load(Ordering::Relaxed)) / total.max(1e-3)) as f32;
+                if !cancelled && !progress(share.clamp(0.0, 1.0)) {
+                    cancelled = true;
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        handles.into_iter().all(|h| h.join().unwrap_or(false))
+    });
+
+    let reader_failed = unsafe { reader.status() } == AVAssetReaderStatus::Failed;
+    if cancelled || !all_ok || reader_failed {
+        let error = if cancelled {
+            MediaError::Cancelled
+        } else if unsafe { writer.status() } == AVAssetWriterStatus::Failed {
+            failure(unsafe { writer.error() }, "the encoder failed")
+        } else {
+            failure(unsafe { reader.error() }, "reading the timeline failed")
+        };
+        unsafe {
+            reader.cancelReading();
+            writer.cancelWriting();
+        }
+        let _ = std::fs::remove_file(&plan.out);
+        return Err(error);
+    }
+
+    let (done, finished) = mpsc::channel::<()>();
+    let handler = RcBlock::new(move || {
+        let _ = done.send(());
+    });
+    unsafe { writer.finishWritingWithCompletionHandler(&handler) };
+    let _ = finished.recv();
+    if unsafe { writer.status() } != AVAssetWriterStatus::Completed {
+        return Err(failure(unsafe { writer.error() }, "the encoder failed"));
+    }
+    progress(1.0);
+    Ok(())
+}
+
+fn failure(error: Option<Retained<NSError>>, fallback: &str) -> MediaError {
+    match error {
+        Some(error) => ns_error(&error),
+        None => MediaError::Media(fallback.into()),
+    }
+}
+
+/// Moves samples from one reader output to one writer input.
+struct Pump<'a> {
+    output: &'a AVAssetReaderOutput,
+    input: &'a AVAssetWriterInput,
+    /// Where the last video sample sat, in seconds, for progress.
+    at: Option<&'a AtomicU64>,
+    stop: &'a AtomicBool,
+}
+
+// SAFETY: each output and input is used by one thread only, the pattern
+// Apple documents for AVAssetReader and AVAssetWriter (one queue per track).
+unsafe impl Send for Pump<'_> {}
+
+enum Step {
+    More,
+    End,
+    Failed,
+}
+
+impl Pump<'_> {
+    /// True when every sample was written, false when stopped or failed.
+    fn run(self) -> bool {
+        loop {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            if !unsafe { self.input.isReadyForMoreMediaData() } {
+                thread::sleep(Duration::from_micros(500));
+                continue;
+            }
+            let step = autoreleasepool(|_| {
+                let Some(sample) = (unsafe { self.output.copyNextSampleBuffer() }) else {
+                    return Step::End;
+                };
+                if let Some(at) = self.at {
+                    let time = seconds(unsafe { sample.presentation_time_stamp() });
+                    at.store(time.to_bits(), Ordering::Relaxed);
+                }
+                if unsafe { self.input.appendSampleBuffer(&sample) } {
+                    Step::More
+                } else {
+                    Step::Failed
+                }
+            });
+            match step {
+                Step::More => {}
+                Step::End => {
+                    unsafe { self.input.markAsFinished() };
+                    return true;
+                }
+                Step::Failed => {
+                    // The other track may be waiting on this one; let it go.
+                    self.stop.store(true, Ordering::Relaxed);
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(path: &str, start: f64, end: f64, muted: bool) -> ExportPiece {
+        ExportPiece {
+            path: PathBuf::from(path),
+            start,
+            end,
+            muted,
+        }
+    }
+
+    #[test]
+    fn touching_pieces_of_one_file_merge() {
+        let pieces = [
+            piece("a.mp4", 0.0, 2.0, false),
+            piece("a.mp4", 2.0, 5.0, false),
+            piece("a.mp4", 7.0, 8.0, false),
+            piece("b.mp4", 8.0, 9.0, false),
+            piece("b.mp4", 9.0, 10.0, true),
+        ];
+        let merged = merge(&pieces);
+        assert_eq!(
+            merged,
+            vec![
+                piece("a.mp4", 0.0, 5.0, false),
+                piece("a.mp4", 7.0, 8.0, false),
+                piece("b.mp4", 8.0, 9.0, false),
+                piece("b.mp4", 9.0, 10.0, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn bit_rate_follows_the_source_with_floors_and_a_ceiling() {
+        // A 1.8 Mbps 1080p screen recording.
+        assert_eq!(
+            bit_rate(1_800_000.0, 1612, 1080, Quality::High),
+            2_700_000.0
+        );
+        assert_eq!(
+            bit_rate(1_800_000.0, 1612, 1080, Quality::Medium),
+            1_800_000.0
+        );
+        assert!((bit_rate(1_800_000.0, 1612, 1080, Quality::Small) - 1_080_000.0).abs() < 1.0);
+        // A near-empty source gets the floor for its size.
+        assert_eq!(
+            bit_rate(100_000.0, 1920, 1080, Quality::Medium),
+            1_600_000.0
+        );
+        assert_eq!(bit_rate(0.0, 3840, 2160, Quality::Medium), 6_000_000.0);
+        // A ProRes source does not turn into a 200 Mbps H.264.
+        assert_eq!(
+            bit_rate(150_000_000.0, 1920, 1080, Quality::High),
+            24_000_000.0
+        );
+        assert_eq!(bit_rate(f64::NAN, 1280, 720, Quality::Medium), 1_200_000.0);
+    }
 }
