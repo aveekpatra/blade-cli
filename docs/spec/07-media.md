@@ -45,7 +45,7 @@ The audio track is decoded once with `AVAssetReader` to 32-bit float and mixed t
 
 ## Picture changes
 
-`motion`, `still` and `scenes` read one list of numbers per source. The engine samples the picture every 0.25 s, with just under half a step of tolerance so the generator can use a cheaper nearby frame. Each sample is drawn 192 px wide in 8-bit gray. The number for each pair of neighboring samples is the share of pixels whose gray level moved by more than 24 of 255.
+`motion`, `still` and `scenes` read one list of numbers per source. The engine samples the picture every 0.25 s, with just under half a step of tolerance so the generator can use a cheaper nearby frame. Each sample is drawn 192 px wide in 8-bit gray. The number for each pair of neighboring samples is the share of pixels whose gray level moved by more than 24 of 255. Four threads share a source, each with its own stretch. A thread compares each sample with the one before as it arrives and keeps only that one (plus any that arrive early), so memory stays at a few small frames however long the source. A 10-minute 1080p60 recording takes about 11 s and 17 MB at peak.
 
 On a screen recording a moving pointer or a few typed letters stay under 0.5%, a new line of text is a few percent, and a new screen or a zoom is well over 20%. Those are the defaults for `still` and `scenes`.
 
@@ -58,7 +58,8 @@ The engine reads what is on screen and what is said once per source, on this Mac
 - Screen text uses Vision's accurate recognizer on full-size frames. Reading every frame would take an hour for an hour of footage, so the engine reads only where the picture changed: the first frame, then each frame where at least 1% of pixels changed since the last read and the picture is quiet right after, so no frame is caught mid-zoom. A picture that never settles is read every 3 s. A frame's text counts until the next read. Lines Vision is less than 30% sure of are dropped.
 - Speech uses `SpeechAnalyzer` with the on-device model for the Mac's language, with a time for every word. If the model is not installed, the error says to turn on Dictation for that language.
 - Both run as jobs in the background when a project opens, after motion, so the app shows them and `find` answers at once. A command that needs them before they finish waits for the same job instead of starting another.
-- The first screen text on a Mac loads Vision's model, which took about a minute once. After that a frame takes about 0.13 s, and a 10-minute screen recording takes under a minute.
+- `blade-see` decodes the frames in time order, eight at a time, with one `AVAssetImageGenerator` stream, while up to eight Vision reads run at once, so decoding and reading overlap. Results still print in time order. Language correction is off: it is slower and rewrites code, paths and names into dictionary words. The cost is a few lookalike letters from other scripts (about 1 line in 400 on a test recording, like "MCP" read with Cyrillic letters).
+- The first screen text on a Mac loads Vision's model, which took about a minute once. After that, 300 frames of a 10-minute 1080p60 screen recording (one every 2 s) take about 12 s on an M1 Pro, against 32 s when decoding and reading took turns four frames at a time.
 
 ## Playback in the app
 
@@ -74,9 +75,20 @@ There are two paths.
 
 Copy. If every clip's video shares codec, size and frame rate, and every clip's audio shares codec, sample rate and channels, the engine builds the composition and exports it with the passthrough preset. Nothing is decoded or encoded, so the export runs at disk speed. Cuts that fall between keyframes stay frame-exact through edit lists in the output file. QuickTime, Safari, Chrome and VLC honor them. Some old players and a few upload pipelines do not; for those, export with `--codec h264`.
 
-Re-encode. In every other case, or when `--codec` is `h264`, `hevc` or `prores`, the export goes through `AVAssetExportSession` with the VideoToolbox hardware encoder. Clips with a different size are scaled to fit the project size, with black bars where the shapes differ.
+Re-encode. In every other case, or when `--codec` is `h264` or `hevc`, the engine reads the composition back with `AVAssetReader` and writes it with `AVAssetWriter`:
 
-`--codec auto` chooses copy when it can and H.264 otherwise. `--quality` picks the preset: `high` is the highest quality preset for the codec, `medium` and `small` step down.
+- When every clip is upright and already the project size, the reader hands over decoded frames as they are. Otherwise a video composition scales each clip to fit the project size, with black bars where the shapes differ, and applies its rotation.
+- Frames come out as 4:2:0 in whichever range the decoder makes natively. Asking for the other range costs a conversion per frame; for a full-range 1080p60 source that made decoding 6x slower.
+- The hardware encoder is required. Speed is preferred over quality, frames are not reordered, the source's frame rate is the expected rate, and there is a keyframe at least every 4 s.
+- The bit rate follows the source's own data rate, scaled down when the output is smaller: 1.5x for `--quality high` (the default), 1x for `medium`, 0.6x for `small`. It never goes below a floor for the output size (0.8, 1.2, 1.6, 3 and 6 Mbps up to 480, 720, 1080, 1440 lines and above), so a near-empty source still looks clean, and never above 15x that floor. Quality changes the bit rate, not the size; `--size` sets the size.
+- Audio is mixed to 48 kHz stereo and written as AAC at 192 kbps.
+- Pieces that carry on from each other (same file, same muting, the next starts where the last ended) are joined into one before the composition is built, and each file is opened once.
+
+ProRes goes through `AVAssetExportSession` with the ProRes 422 preset, scaled the same way.
+
+`--codec auto` chooses copy when it can and H.264 otherwise.
+
+On an M1 Pro the H.264 hardware encoder tops out near 230 frames a second at 1612x1080 (about 400 megapixels a second) however it is fed: settings, input range and parallel sessions make no difference. HEVC reaches about 320. So a 1080p60 screen recording exports at about 3.8x real time in H.264 and 5.3x in HEVC; 720p60 at about 6x. A 4-minute cut of a screen recording came out at 40 MB (1.3 Mbps) instead of 120 MB (4 Mbps) with the old `AVAssetExportSession` preset, in the same time and with less CPU.
 
 ## Speed targets
 
