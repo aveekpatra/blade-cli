@@ -2,6 +2,8 @@
 
 A fast, local video cutter for macOS that you and an agent use together.
 
+![Blade with Claude cutting a screen recording. The title bar says claude is working, and a note from Claude sits on the timeline.](docs/images/blade.png)
+
 You watch, scrub and leave comments in the app. The agent reads your comments, looks at frames through the `blade` CLI, and makes the cuts. You both see the same timeline as it changes.
 
 Blade cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
