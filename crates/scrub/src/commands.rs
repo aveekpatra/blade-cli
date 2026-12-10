@@ -58,6 +58,7 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         }
         "sources" => {
             let shared = engine.pick(req.project.as_deref())?;
+            crate::sources::refresh(engine, &shared);
             let p = shared.lock().unwrap();
             Ok(
                 json!({ "sources": serde_json::to_value(&p.project().sources).unwrap(),
@@ -585,6 +586,7 @@ fn status(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         return Ok(json!({ "engine": VERSION, "projects": names, "text": text }));
     }
     let shared = engine.pick(req.project.as_deref())?;
+    crate::sources::refresh(engine, &shared);
     let p = shared.lock().unwrap();
     let jobs: Vec<String> = engine
         .jobs
@@ -683,11 +685,12 @@ fn open(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         .first()
         .ok_or_else(|| Error::BadArgs("open what? Give a .scrub folder or media files".into()))?;
     if paths.len() == 1 && (first.is_dir() || first.extension().is_some_and(|x| x == "scrub")) {
-        let shared = engine.open(first)?;
+        let (shared, relinked) = engine.open_checked(first)?;
         let p = shared.lock().unwrap();
-        return Ok(
-            json!({ "project": p.name(), "text": format!("opened {} at {}", p.name(), p.path.display()) }),
-        );
+        let mut lines = vec![format!("opened {} at {}", p.name(), p.path.display())];
+        lines.extend(relinked);
+        lines.extend(render::source_problems(p.project()));
+        return Ok(json!({ "project": p.name(), "text": lines.join("\n") }));
     }
     let stem = first
         .file_stem()

@@ -11,6 +11,7 @@ mod paths;
 mod project;
 mod render;
 mod skill;
+mod sources;
 #[cfg(test)]
 mod tests;
 

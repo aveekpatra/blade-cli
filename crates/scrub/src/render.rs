@@ -1,7 +1,7 @@
 //! The short text answers the CLI prints. Every time printed here can be
 //! pasted back in as an argument.
 
-use scrub_core::model::{Author, Marker, MarkerStatus, Placement, Project};
+use scrub_core::model::{Author, Marker, MarkerStatus, Placement, Project, SourceStatus};
 use scrub_core::time::{Fps, Span, format_range, format_seconds, format_time};
 
 use crate::project::{LogEntry, now_ms};
@@ -110,10 +110,33 @@ pub fn status(project: &Project, path: &str, last: Option<&LogEntry>, jobs: &[St
             format!("{open} open, {} done", project.markers.len() - open),
         ],
     ];
+    let problems = source_problems(project);
+    if !problems.is_empty() {
+        rows.push(vec!["sources".into(), problems.join("; ")]);
+    }
     if !jobs.is_empty() {
         rows.push(vec!["jobs".into(), jobs.join(", ")]);
     }
     table(&rows)
+}
+
+/// One line for each source whose file is missing or changed, with the fix.
+pub fn source_problems(project: &Project) -> Vec<String> {
+    project
+        .sources
+        .iter()
+        .filter_map(|s| match s.status {
+            SourceStatus::Ok => None,
+            SourceStatus::Offline => Some(format!(
+                "{} {} is missing from {}. Fix: scrub relink {} <new path>",
+                s.id, s.name, s.path, s.id
+            )),
+            SourceStatus::Changed => Some(format!(
+                "{} {} changed on disk since it was added. Frames may not match. Check it, or relink {} to the original",
+                s.id, s.name, s.id
+            )),
+        })
+        .collect()
 }
 
 pub fn timeline(project: &Project, within: Option<Span>) -> String {

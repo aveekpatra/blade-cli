@@ -197,8 +197,24 @@ impl Engine {
                 return Ok(shared);
             }
         }
+        Ok(self.open_checked(path)?.0)
+    }
+
+    /// Opens a project and checks its source files, relinking any that
+    /// moved. Returns what it relinked, one line each.
+    pub fn open_checked(self: &Arc<Self>, path: &Path) -> Result<(Shared, Vec<String>)> {
+        for shared in self.open_projects() {
+            if shared.lock().unwrap().path == path {
+                return Ok((shared, Vec::new()));
+            }
+        }
         let project = OpenProject::open(path)?;
-        Ok(self.register(project))
+        let shared = self.register(project);
+        let relinked = crate::sources::refresh(self, &shared);
+        if !relinked.is_empty() {
+            crate::media_ops::start_filmstrips(self, &shared);
+        }
+        Ok((shared, relinked))
     }
 
     pub fn register(self: &Arc<Self>, project: OpenProject) -> Shared {

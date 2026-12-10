@@ -73,8 +73,8 @@ pub fn connect() -> Result<Connection> {
         wait_for_exit()?;
         start_engine()?;
         let mut fresh = wait_for_engine()?;
-        if !open.is_empty() {
-            let _ = fresh.request(&request(0, "open", json!({ "paths": open })));
+        for path in open {
+            let _ = fresh.request(&request(0, "open", json!({ "paths": [path] })));
         }
         return Ok(fresh);
     }

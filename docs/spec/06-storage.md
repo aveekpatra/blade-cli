@@ -56,8 +56,9 @@ The lock is an `flock` on `trip.scrub/lock`. The kernel releases it when the eng
 ## Source files
 
 - Scrub never writes to a source file.
-- When a project opens, Scrub checks each source's size and modification time. Only if those changed does it hash the file again.
-- A missing file makes its source `offline`. Its clips stay on the timeline and show as red bars in the app. Asking for a frame from it fails with `source_offline`. `scrub relink s2 <path>` fixes it after checking the fingerprint, and `--force` skips the check.
+- When a project opens, and on every `scrub status` and `scrub sources`, Scrub checks each source's size and modification time. Only if those changed does it hash the file again. A file with a different hash is `changed`.
+- A missing file is looked for before it is called offline. Scrub reads up to three folders deep under the folder that holds the project and under the folder the file was in, at most 5,000 entries each, skipping hidden files and other projects. A file with the same size and hash, under any name, is the same file. Scrub relinks it with a journal entry by `scrub`, so `scrub log` shows it and undo history is untouched. This covers the usual case: the project and its footage moved together into a new folder.
+- A file that is not found makes its source `offline`. Its clips stay on the timeline and show as red bars in the app. `scrub status` names it with the fix. Asking for a frame from it fails with `source_offline`. `scrub relink s2 <path>` fixes it after checking the fingerprint, and `--force` skips the check.
 
 ## Exports
 

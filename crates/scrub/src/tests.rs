@@ -451,3 +451,42 @@ fn still_and_scenes_find_waits_and_changes() {
     assert_eq!(rig.length(), 600 - 360);
     assert!(rig.ok("motion", json!({ "every": "2s" })).lines().count() >= 4);
 }
+
+#[test]
+fn sources_are_checked_and_moved_files_found() {
+    let rig = Rig::new("sources");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    let a = rig.file("a.mov");
+    let b = rig.file("b.mov");
+    rig.ok("add", json!({ "files": [a, b] }));
+
+    // A file that disappears while the project is open shows at once.
+    fs::remove_file(&b).unwrap();
+    let status = rig.ok("status", json!({}));
+    assert!(status.contains("s2 b.mov is missing"), "{status}");
+    assert!(rig.ok("sources", json!({})).contains("offline"));
+
+    // A different file in its place is changed, not ok.
+    fs::write(&b, "something else entirely").unwrap();
+    assert!(rig.ok("sources", json!({})).contains("changed"));
+
+    // A file moved and renamed near the project is found by its fingerprint
+    // when the project opens, and relinked in the journal.
+    let project = rig.dir.join("projects").join("trip.scrub");
+    let footage = rig.dir.join("projects").join("footage");
+    fs::create_dir_all(&footage).unwrap();
+    let moved = footage.join("renamed.mov");
+    rig.ok("close", json!({}));
+    fs::rename(&a, &moved).unwrap();
+    let opened = rig.ok("open", json!({ "paths": [project] }));
+    assert!(
+        opened.contains("found the moved file: relink s1"),
+        "{opened}"
+    );
+    assert!(opened.contains("s2 b.mov changed on disk"), "{opened}");
+    let sources = rig.send("sources", json!({})).result.unwrap();
+    assert_eq!(sources["sources"][0]["path"], moved.display().to_string());
+    assert_eq!(sources["sources"][0]["status"], "ok");
+    assert!(rig.ok("log", json!({})).contains("scrub"));
+    assert!(rig.ok("frame", json!({ "time": "1" })).ends_with(".jpg"));
+}
