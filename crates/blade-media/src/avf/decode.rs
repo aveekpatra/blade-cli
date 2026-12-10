@@ -18,6 +18,7 @@ use objc2_core_media::CMTime;
 use objc2_foundation::{NSArray, NSError, NSValue};
 use objc2_image_io::{CGImageDestination, kCGImageDestinationLossyCompressionQuality};
 
+use super::pool::pool;
 use super::source::Source;
 use crate::{FrameRequest, MediaError, Result};
 
@@ -26,6 +27,12 @@ const JPEG_QUALITY: f64 = 0.8;
 
 /// How long to wait for one image before giving up on the generator.
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Most decoders working on one file's frames at once. Frames far apart
+/// each decode from their own keyframe, so several decoders side by side
+/// finish sooner than one going through them in turn.
+pub const WORKERS: usize = 4;
+/// Fewest frames worth giving a decoder of its own.
+const SMALLEST_RUN: usize = 2;
 
 /// A generator for `source` that applies the file's rotation, scales to fit
 /// `max` while decoding, and accepts frames within `tolerance` seconds of
@@ -150,16 +157,21 @@ pub fn write_jpeg(image: &CGImage, out: &Path) -> Result<()> {
     }
 }
 
-/// Exact frames to JPEG files. Sources decode in parallel, one thread and
-/// one generator each; within a source, frames decode in time order.
+/// Exact frames to JPEG files. Each source's frames, in time order, are
+/// split into runs that decode side by side, each on a decoder from the
+/// pool; within a run, frames decode in time order.
 pub fn frames(requests: &[FrameRequest]) -> Result<()> {
-    let groups = by_source(requests.iter().map(|r| r.path.as_path()));
-    if groups.len() == 1 {
-        let (path, list) = groups.into_iter().next().expect("one group");
+    let mut runs: Vec<(&Path, Vec<usize>)> = Vec::new();
+    for (path, mut list) in by_source(requests.iter().map(|r| r.path.as_path())) {
+        list.sort_by(|&a, &b| requests[a].seconds.total_cmp(&requests[b].seconds));
+        runs.extend(split_runs(&list).into_iter().map(|run| (path, run.to_vec())));
+    }
+    if runs.len() == 1 {
+        let (path, list) = runs.pop().expect("one run");
         return autoreleasepool(|_| source_frames(path, &list, requests));
     }
     thread::scope(|scope| {
-        let workers: Vec<_> = groups
+        let workers: Vec<_> = runs
             .into_iter()
             .map(|(path, list)| {
                 scope.spawn(move || autoreleasepool(|_| source_frames(path, &list, requests)))
@@ -169,6 +181,12 @@ pub fn frames(requests: &[FrameRequest]) -> Result<()> {
             .into_iter()
             .try_for_each(|worker| worker.join().unwrap_or_else(|_| panicked()))
     })
+}
+
+/// Splits work sorted by time into up to `WORKERS` runs next to each other.
+pub fn split_runs<T>(list: &[T]) -> Vec<&[T]> {
+    let count = (list.len() / SMALLEST_RUN).clamp(1, WORKERS);
+    list.chunks(list.len().div_ceil(count).max(1)).collect()
 }
 
 /// Indexes grouped by the source they come from, sources in path order.
@@ -184,12 +202,11 @@ pub fn panicked() -> Result<()> {
     Err(MediaError::Media("a decoding thread panicked".into()))
 }
 
-/// The requests `list` all from `path`: one generator, one batch per output
-/// width (almost always just one), each batch in time order.
+/// The requests `list` all from `path`: one decoder from the pool, one
+/// batch per output width (almost always just one), each in time order.
 fn source_frames(path: &Path, list: &[usize], requests: &[FrameRequest]) -> Result<()> {
-    let source = Source::open(path)?;
-    let (display_width, display_height) = source.display_size(path)?;
-    let generator = generator(&source, CGSize::new(0.0, 0.0), 0.0);
+    let lease = pool().take(path)?;
+    let (display_width, display_height) = lease.display;
     let mut by_width: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
     for &i in list {
         by_width
@@ -203,14 +220,18 @@ fn source_frames(path: &Path, list: &[usize], requests: &[FrameRequest]) -> Resu
         let height = (width as f64 * display_height / display_width)
             .round()
             .max(1.0);
-        unsafe { generator.setMaximumSize(CGSize::new(width as f64, height)) };
+        lease.set(CGSize::new(width as f64, height), 0.0);
         let times: Vec<CMTime> = batch
             .iter()
-            .map(|&i| source.time_at(requests[i].seconds))
+            .map(|&i| lease.source.time_at(requests[i].seconds))
             .collect();
-        generate(&generator, &times, |slot, image| {
+        let written = generate(&lease.generator, &times, |slot, image| {
             write_jpeg(&image, &requests[batch[slot]].out)
-        })?;
+        });
+        if let Err(error) = written {
+            lease.discard();
+            return Err(error);
+        }
     }
     Ok(())
 }

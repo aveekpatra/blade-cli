@@ -2,13 +2,13 @@
 //! resolved to frames, so replaying the journal gives the same project.
 //! Undo rules are in docs/spec/04-editing.md.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Marker, MarkerStatus, Project, Reply, Size, Source};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
-use crate::timeline::Timeline;
+use crate::timeline::{Clip, Timeline};
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,14 +134,108 @@ pub struct Change {
     pub after: Frame,
 }
 
+/// Keep a whole timeline every this many timeline changes; store the ones
+/// between as what changed from the one before.
+const CHECKPOINT: usize = 32;
+
+/// The timeline after every revision that changed it. Most edits touch a
+/// few clips, so each is kept as the clips it replaced, with a whole copy
+/// every `CHECKPOINT` steps. A 1,000-clip timeline costs a few hundred
+/// bytes per edit instead of a whole copy, and rebuilding any revision
+/// replays at most `CHECKPOINT` small changes.
+#[derive(Clone, Debug, Default)]
+struct History {
+    /// Revisions, in order, each with how to get its timeline.
+    revs: Vec<u64>,
+    steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Whole(Arc<Timeline>),
+    /// Replace `removed` clips at index `at` of the timeline before with `added`.
+    Change {
+        at: usize,
+        removed: usize,
+        added: Vec<Clip>,
+    },
+}
+
+impl History {
+    /// Records the timeline of revision `rev`, which came from `before`.
+    fn push(&mut self, rev: u64, before: &Timeline, after: &Timeline) {
+        let step = if self.steps.len().is_multiple_of(CHECKPOINT) {
+            Step::Whole(Arc::new(after.clone()))
+        } else {
+            let (old, new) = (&before.clips, &after.clips);
+            let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+            let most_end = old.len().min(new.len()) - same_start;
+            let same_end = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take(most_end)
+                .take_while(|(a, b)| a == b)
+                .count();
+            Step::Change {
+                at: same_start,
+                removed: old.len() - same_start - same_end,
+                added: new[same_start..new.len() - same_end].to_vec(),
+            }
+        };
+        self.revs.push(rev);
+        self.steps.push(step);
+    }
+
+    /// The timeline at `rev`: the one from the last revision at or before it.
+    fn at(&self, rev: u64) -> Option<Timeline> {
+        let last = self.revs.partition_point(|&r| r <= rev).checked_sub(1)?;
+        let whole = (0..=last)
+            .rev()
+            .find(|&i| matches!(self.steps[i], Step::Whole(_)))?;
+        let Step::Whole(base) = &self.steps[whole] else {
+            unreachable!("found a whole timeline");
+        };
+        let mut timeline = Timeline::clone(base);
+        for step in &self.steps[whole + 1..=last] {
+            if let Step::Change { at, removed, added } = step {
+                timeline
+                    .clips
+                    .splice(*at..*at + *removed, added.iter().cloned());
+            }
+        }
+        Some(timeline)
+    }
+}
+
+/// An op worked out against the project but not kept yet. See `Editor::stage`.
+pub struct Staged {
+    next: Project,
+    summary: String,
+    before: Frame,
+    kind: Kind,
+}
+
+impl Staged {
+    /// The revision this change will be.
+    pub fn rev(&self) -> u64 {
+        self.next.rev
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Undo,
+    Redo,
+    Timeline,
+    Other,
+}
+
 /// A project plus its history. The engine has one per open project.
 #[derive(Clone, Debug)]
 pub struct Editor {
     pub project: Project,
-    /// The timeline after every revision that changed it. Keeping all of them
-    /// is fine for thousands of edits; past that, keep every 50th and replay
-    /// the journal between.
-    timelines: BTreeMap<u64, Timeline>,
+    history: History,
     /// Revisions that undo returns to, most recent last.
     undo: Vec<u64>,
     redo: Vec<u64>,
@@ -149,11 +243,11 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(project: Project) -> Editor {
-        let mut timelines = BTreeMap::new();
-        timelines.insert(project.rev, project.timeline.clone());
+        let mut history = History::default();
+        history.push(project.rev, &project.timeline, &project.timeline);
         Editor {
             project,
-            timelines,
+            history,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -171,13 +265,14 @@ impl Editor {
         );
         let mut editor = Editor::new(blank);
         for op in ops {
-            editor.apply(op)?;
+            editor.replay_one(&op)?;
         }
         Ok(editor)
     }
 
-    pub fn timeline_at(&self, rev: u64) -> Option<&Timeline> {
-        self.timelines.range(..=rev).next_back().map(|(_, t)| t)
+    /// The timeline as it was at revision `rev`.
+    pub fn timeline_at(&self, rev: u64) -> Option<Timeline> {
+        self.history.at(rev)
     }
 
     /// The op that undoes the last timeline edit.
@@ -199,45 +294,75 @@ impl Editor {
 
     /// Works out what `op` would do without keeping it. For `--dry-run`.
     pub fn preview(&self, op: &Op) -> Result<Change> {
-        let mut next = self.project.clone();
-        let before = next.timeline.len();
-        let summary = apply_op(&mut next, op, &|rev| self.timeline_at(rev).cloned())?;
+        let staged = self.stage(op)?;
         Ok(Change {
             rev: self.project.rev,
-            summary,
-            before,
-            after: next.timeline.len(),
+            summary: staged.summary,
+            before: staged.before,
+            after: staged.next.timeline.len(),
         })
     }
 
     /// Applies `op` as one new revision. On error nothing changes.
     pub fn apply(&mut self, op: Op) -> Result<Change> {
+        let staged = self.stage(&op)?;
+        Ok(self.install(staged))
+    }
+
+    /// Works out the project after `op` on a copy, so a failed op changes
+    /// nothing. `install` keeps it; dropping it throws it away. The engine
+    /// writes the journal in between.
+    pub fn stage(&self, op: &Op) -> Result<Staged> {
         let mut next = self.project.clone();
         let before = next.timeline.len();
-        let summary = apply_op(&mut next, &op, &|rev| self.timeline_at(rev).cloned())?;
+        let summary = apply_op(&mut next, op, &|rev| self.history.at(rev))?;
         next.rev += 1;
-        next.refresh_seen();
+        let kind = kind_of(op);
+        refresh_markers(&mut next, op, kind);
+        Ok(Staged {
+            next,
+            summary,
+            before,
+            kind,
+        })
+    }
 
-        if op.is_timeline_edit() {
-            let current = self.project.rev;
-            match op {
-                Op::Undo { .. } => {
-                    self.undo.pop();
-                    self.redo.push(current);
-                }
-                Op::Redo { .. } => {
-                    self.redo.pop();
-                    self.undo.push(current);
-                }
-                _ => {
-                    self.undo.push(current);
-                    self.redo.clear();
-                }
-            }
-            self.timelines.insert(next.rev, next.timeline.clone());
-        }
-
+    /// Keeps a staged change as the new revision.
+    pub fn install(&mut self, staged: Staged) -> Change {
+        let Staged {
+            next,
+            summary,
+            before,
+            kind,
+        } = staged;
+        self.step_undo(kind, &next.timeline);
         self.project = next;
+        Change {
+            rev: self.project.rev,
+            summary,
+            before,
+            after: self.project.timeline.len(),
+        }
+    }
+
+    /// Applies an op read back from the journal, changing the project in
+    /// place instead of on a copy. Only for opening: on an error the editor
+    /// is left half changed, and opening fails.
+    pub fn replay_one(&mut self, op: &Op) -> Result<Change> {
+        let kind = kind_of(op);
+        let before_timeline = (kind != Kind::Other).then(|| self.project.timeline.clone());
+        let before = self.project.timeline.len();
+        let summary = apply_op(&mut self.project, op, &|rev| self.history.at(rev))?;
+        if let Some(before_timeline) = before_timeline {
+            let after = std::mem::take(&mut self.project.timeline);
+            // Undo bookkeeping works from the revision before, so put back
+            // its timeline for a moment.
+            self.project.timeline = before_timeline;
+            self.step_undo(kind, &after);
+            self.project.timeline = after;
+        }
+        self.project.rev += 1;
+        refresh_markers(&mut self.project, op, kind);
         Ok(Change {
             rev: self.project.rev,
             summary,
@@ -245,6 +370,58 @@ impl Editor {
             after: self.project.timeline.len(),
         })
     }
+
+    /// Moves the undo and redo stacks for a change of `kind` and records the
+    /// new timeline. `self.project` is still the revision before.
+    fn step_undo(&mut self, kind: Kind, after: &Timeline) {
+        if kind == Kind::Other {
+            return;
+        }
+        let current = self.project.rev;
+        match kind {
+            Kind::Undo => {
+                self.undo.pop();
+                self.redo.push(current);
+            }
+            Kind::Redo => {
+                self.redo.pop();
+                self.undo.push(current);
+            }
+            _ => {
+                self.undo.push(current);
+                self.redo.clear();
+            }
+        }
+        self.history.push(current + 1, &self.project.timeline, after);
+    }
+}
+
+fn kind_of(op: &Op) -> Kind {
+    match op {
+        Op::Undo { .. } => Kind::Undo,
+        Op::Redo { .. } => Kind::Redo,
+        op if op.is_timeline_edit() => Kind::Timeline,
+        _ => Kind::Other,
+    }
+}
+
+/// Markers only move when the timeline does. A new marker gets its own
+/// place; other changes leave every marker where it was.
+fn refresh_markers(p: &mut Project, op: &Op, kind: Kind) {
+    if kind != Kind::Other {
+        p.refresh_seen();
+    } else if let Op::Mark { marker } = op
+        && let Some(i) = p.markers.iter().position(|m| m.id == marker.id)
+    {
+        p.refresh_seen_of(i);
+    }
+}
+
+/// Applies a timeline edit to a scratch copy of a project, to resolve the
+/// items of a batch one after another. Undo, redo and restore need the
+/// history, so they fail here.
+pub fn apply_to(p: &mut Project, op: &Op) -> Result<String> {
+    apply_op(p, op, &|_| None)
 }
 
 /// Applies one op to a project in place. Returns the summary line.
@@ -641,6 +818,109 @@ mod tests {
 
         let replayed = Editor::replay(ops).unwrap();
         assert_eq!(replayed.project, e.project);
+    }
+
+    #[test]
+    fn history_gives_back_every_revision() {
+        let mut e = editor();
+        e.apply(Op::Split {
+            at: (1..30).map(|i| i * 10).collect(),
+        })
+        .unwrap();
+        let mut seen = vec![(e.project.rev, e.project.timeline.clone())];
+        let mut seed: u64 = 11;
+        let mut next = |below: i64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % below as u64) as i64
+        };
+        // Enough edits to cross several whole copies, with marker changes
+        // between that leave the timeline alone.
+        for i in 0..150 {
+            let len = e.project.timeline.len();
+            let op = match next(4) {
+                0 if len > 20 => Op::Delete {
+                    ranges: vec![Span::new(next(len - 10), len)],
+                },
+                1 if len > 20 => Op::Move {
+                    range: Span::new(0, 10),
+                    to: len,
+                },
+                2 => Op::Mute {
+                    ranges: vec![Span::new(next(len.max(1)), len)],
+                    muted: i % 2 == 0,
+                },
+                _ => Op::Insert {
+                    source: "s1".into(),
+                    range: Span::new(next(250), 290),
+                    at: next(len + 1),
+                },
+            };
+            e.apply(op).unwrap();
+            seen.push((e.project.rev, e.project.timeline.clone()));
+            if i % 7 == 0 {
+                e.apply(Op::Rename {
+                    name: format!("trip {i}"),
+                })
+                .unwrap();
+            }
+        }
+        for (rev, timeline) in &seen {
+            assert_eq!(e.timeline_at(*rev).as_ref(), Some(timeline), "rev {rev}");
+            // A revision that only renamed shows the timeline before it.
+            assert!(e.timeline_at(*rev + 1).is_some());
+        }
+        // Undo all the way back still works through the stored changes.
+        for _ in 0..20 {
+            e.apply(e.undo_op().unwrap()).unwrap();
+        }
+        let back = &seen[seen.len() - 21].1;
+        assert_eq!(&e.project.timeline, back);
+    }
+
+    #[test]
+    fn markers_are_placed_the_same_as_before() {
+        let mut e = editor();
+        e.apply(Op::Split { at: vec![50, 120, 200] }).unwrap();
+        e.apply(Op::Copy {
+            range: Span::new(40, 130),
+            to: 0,
+        })
+        .unwrap();
+        for (i, frame) in [0, 45, 60, 125, 250, 299].into_iter().enumerate() {
+            let marker = Marker {
+                id: format!("m{}", i + 1),
+                at: crate::model::Anchor {
+                    source: "s1".into(),
+                    frame,
+                },
+                last: None,
+                text: "x".into(),
+                by: crate::model::Author::You,
+                agent: None,
+                status: MarkerStatus::Open,
+                thread: vec![],
+                rev: e.project.rev,
+                seen: 0,
+            };
+            e.apply(Op::Mark { marker }).unwrap();
+        }
+        e.apply(Op::Delete {
+            ranges: vec![Span::new(100, 140)],
+        })
+        .unwrap();
+        let places = crate::timeline::Places::new(&e.project.timeline);
+        for frame in 0..300 {
+            assert_eq!(
+                places.first("s1", frame),
+                e.project.timeline.first_position_of("s1", frame),
+                "frame {frame}"
+            );
+        }
+        for m in &e.project.markers {
+            if let Some(span) = e.project.place(m).span() {
+                assert_eq!(m.seen, span.start, "{}", m.id);
+            }
+        }
     }
 
     #[test]

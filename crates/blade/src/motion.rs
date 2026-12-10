@@ -63,19 +63,34 @@ pub fn clips(
         None => Span::new(0, project.timeline.len()),
     };
     let mut placed = Vec::new();
+    // Each source's file is checked once, not once per clip.
+    let mut files: HashMap<&str, (PathBuf, &str, bool, bool)> = HashMap::new();
     for (at, clip) in project.timeline.placed() {
         if at >= span.end || at + clip.len() <= span.start {
             continue;
         }
-        let s = source(project, &clip.source)?;
+        let (path, key, video, audio) = match files.get(clip.source.as_str()) {
+            Some(found) => found.clone(),
+            None => {
+                let s = source(project, &clip.source)?;
+                let found = (
+                    check_online(s)?,
+                    s.fingerprint.hash.as_str(),
+                    s.video.is_some(),
+                    s.audio.is_some(),
+                );
+                files.insert(&clip.source, found.clone());
+                found
+            }
+        };
         placed.push(Placed {
             at,
             src_in: clip.src_in,
             src_out: clip.src_out,
-            path: check_online(s)?,
-            key: s.fingerprint.hash.clone(),
-            video: s.video.is_some(),
-            audio: s.audio.is_some(),
+            path,
+            key: key.to_string(),
+            video,
+            audio,
         });
     }
     Ok((p.name().to_string(), project.fps, span, placed))
@@ -101,7 +116,7 @@ pub fn levels(
         let changes = match measured.get(&c.key) {
             Some(found) => found.clone(),
             None => {
-                let found = Arc::new(measure(engine, &name, &c.path, &c.key)?);
+                let found = measure(engine, &name, &c.path, &c.key)?;
                 measured.insert(c.key.clone(), found.clone());
                 found
             }
@@ -138,7 +153,7 @@ pub fn levels(
 }
 
 /// The source's changes, from the cache or measured now as a job.
-pub fn measure(engine: &Engine, project: &str, path: &Path, key: &str) -> Result<Vec<f32>> {
+pub fn measure(engine: &Engine, project: &str, path: &Path, key: &str) -> Result<Arc<Vec<f32>>> {
     let file = engine
         .dirs
         .cache
@@ -183,11 +198,17 @@ pub fn motion(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     let mut rows = Vec::new();
     let mut steps = Vec::new();
     let mut start = span.start;
+    // Levels are in time order and do not overlap, so one pass walks both.
+    let mut first = 0;
     while start < span.end {
         let end = (start + every).min(span.end);
-        let peak = levels
+        while first < levels.len() && levels[first].span.end <= start {
+            first += 1;
+        }
+        let peak = levels[first..]
             .iter()
-            .filter(|l| l.span.start < end && l.span.end > start)
+            .take_while(|l| l.span.start < end)
+            .filter(|l| l.span.end > start)
             .map(|l| l.value)
             .fold(0.0f32, f32::max);
         let bar = "#".repeat(((peak * 100.0).sqrt() * 4.0).round() as usize);

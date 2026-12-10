@@ -50,7 +50,7 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 | `opened`, `closed` | a project opens or closes | project name and path |
 | `job` | export or analysis progress | job id, kind (`export`, `filmstrip`, `motion`, `text`, `transcript`), progress from 0 to 1, status, detail |
 | `activity` | an agent reads frames, sheets, text or the transcript, or searches | project, agent name, a short text like `looking at 0:09..0:20` |
-| `lock` | an agent takes or renews its hold on the timeline, the person takes over or hands back, or an agent unlocks | `lock`: null, or `holder` (`agent` or `person`), `agent`, `doing`, and `expires_in` seconds. The engine sends nothing when a hold lapses; the app counts down. Every `state` event carries the same `lock`. |
+| `lock` | an agent takes its hold on the timeline or starts doing something else, its renewed hold runs 10 s past the expiry last sent, the person takes over or hands back, or an agent unlocks | `lock`: null, or `holder` (`agent` or `person`), `agent`, `doing`, and `expires_in` seconds. The engine sends nothing when a hold lapses; the app counts down. Every `state` event carries the same `lock`. |
 | `app` | someone ran `blade app` | `action`: `front`, `background` or `quit`, and the project. Only subscribers to `*` get it. |
 | `cache` | a filmstrip or peaks file is ready | source id, kind, path |
 | `show` | the agent ran `show` | time and the selected id |
@@ -58,6 +58,8 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 | `say` | the agent ran `say` | text |
 | `handoff` | the person handed the project back | their message, if any |
 | `recovered` | opening found a torn journal line | what was dropped |
+
+Each subscriber has its own queue and its own thread writing to it, so a client that reads slowly never holds up the engine or a project. A newer `state`, `lock` or `activity` event for a project, or `job` event for a job, replaces one still waiting in the queue: a client that falls behind skips to the newest. A client more than 10,000 events behind, or that takes more than 10 s to read one, is dropped. The engine encodes each event once for all subscribers, and builds `state` only when someone is subscribed.
 
 Sending the whole project on every change keeps the app simple. A project with 500 clips and 100 markers is about 80 KB of JSON, which takes well under a millisecond to send over a local socket.
 

@@ -6,8 +6,21 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::time::{Anchors, Fps, Frame, Span};
-use crate::timeline::{Ids, Timeline};
+use crate::timeline::{Ids, Places, Timeline};
 use crate::{Error, Result};
+
+/// Where a marker is, given a way to find a source frame's first place.
+fn place_by(marker: &Marker, first: impl Fn(&Anchor) -> Option<Frame>) -> Placement {
+    let start = first(&marker.at);
+    match &marker.last {
+        None => start.map_or(Placement::Off, Placement::Point),
+        Some(last) => match (start, first(last)) {
+            (Some(s), Some(l)) => Placement::Range(Span::new(s.min(l), s.max(l) + 1)),
+            (Some(t), None) | (None, Some(t)) => Placement::PartlyCut(t),
+            (None, None) => Placement::Off,
+        },
+    }
+}
 
 /// Version of the project.json layout.
 pub const FORMAT: u32 = 1;
@@ -210,34 +223,40 @@ impl Project {
 
     /// Where a marker is now. Copied footage uses its first appearance.
     pub fn place(&self, marker: &Marker) -> Placement {
-        let first = |a: &Anchor| {
-            self.timeline
-                .positions_of(&a.source, a.frame)
-                .first()
-                .copied()
-        };
-        let start = first(&marker.at);
-        match &marker.last {
-            None => start.map_or(Placement::Off, Placement::Point),
-            Some(last) => match (start, first(last)) {
-                (Some(s), Some(l)) => Placement::Range(Span::new(s.min(l), s.max(l) + 1)),
-                (Some(t), None) | (None, Some(t)) => Placement::PartlyCut(t),
-                (None, None) => Placement::Off,
-            },
-        }
+        place_by(marker, |a| self.timeline.first_position_of(&a.source, a.frame))
     }
 
-    /// Updates where each marker was last seen. Called after every change.
+    /// Updates where each marker was last seen. Called after every change to
+    /// the timeline. Looks clips up by source, so it stays fast with many
+    /// markers on many clips.
     pub fn refresh_seen(&mut self) {
+        if self.markers.is_empty() {
+            return;
+        }
+        let places = Places::new(&self.timeline);
         let seen: Vec<Option<Frame>> = self
             .markers
             .iter()
-            .map(|m| self.place(m).span().map(|s| s.start))
+            .map(|m| {
+                place_by(m, |a| places.first(&a.source, a.frame))
+                    .span()
+                    .map(|s| s.start)
+            })
             .collect();
         for (marker, frame) in self.markers.iter_mut().zip(seen) {
             if let Some(frame) = frame {
                 marker.seen = frame;
             }
+        }
+    }
+
+    /// Updates where the marker at `index` was last seen, after it was added.
+    pub fn refresh_seen_of(&mut self, index: usize) {
+        let Some(marker) = self.markers.get(index) else {
+            return;
+        };
+        if let Some(span) = self.place(marker).span() {
+            self.markers[index].seen = span.start;
         }
     }
 }

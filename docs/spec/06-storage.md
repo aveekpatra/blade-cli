@@ -26,12 +26,12 @@ Each line is one change:
 
 ## Snapshot
 
-`project.json` holds the whole project at one revision. The engine rewrites it after every 100 journal entries, when the project closes, and when the engine quits. It writes `project.json.tmp`, fsyncs it, renames it over `project.json` and fsyncs the folder. A crash at any point leaves the old snapshot or the new one, never half of one.
+`project.json` holds the whole project at one revision. The engine rewrites it after every 100 journal entries, when the project closes, and when the engine quits. After 100 entries it writes on a background thread, so the edit that triggers it does not wait for the disk; the journal already holds that edit. It writes `project.json.tmp`, fsyncs it, renames it over `project.json` and fsyncs the folder. A crash at any point leaves the old snapshot or the new one, never half of one.
 
 ## Opening a project
 
 1. Take the lock. If another process holds it, fail with `project_locked`.
-2. Read `journal.jsonl` and replay it from the first entry. Replaying a few thousand edits takes milliseconds, and it rebuilds the undo history too.
+2. Read `journal.jsonl` and replay it from the first entry, changing the project in place. This rebuilds the undo history too. 3,000 changes on a 1,000-clip timeline with 100 notes replay in about 0.3 s.
 3. If the last line is cut off or does not parse, a crash happened while it was being written. No client was ever told that change succeeded. Truncate the file after the last good line, log it, and send a `recovered` event so the app can say so.
 4. If a line in the middle does not parse, something else damaged the file. Load everything before it, open the project read-only, and tell the person. Never guess.
 

@@ -60,7 +60,7 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         }
         "sources" => {
             let shared = engine.pick(req.project.as_deref())?;
-            crate::sources::refresh(engine, &shared);
+            crate::sources::refresh(engine, &shared, false);
             let p = shared.lock().unwrap();
             Ok(
                 json!({ "sources": serde_json::to_value(&p.project().sources).unwrap(),
@@ -72,9 +72,17 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
             let p = shared.lock().unwrap();
             let since = a.u64("since").unwrap_or(0);
             let limit = a.u64("limit").unwrap_or(20) as usize;
-            let entries: Vec<_> = p.log.iter().filter(|e| e.rev > since).cloned().collect();
-            let tail = &entries[entries.len().saturating_sub(limit)..];
-            Ok(json!({ "text": render::log(tail) }))
+            // The log is in revision order: take the last entries from the end.
+            let mut tail: Vec<_> = p
+                .log
+                .iter()
+                .rev()
+                .take_while(|e| e.rev > since)
+                .take(limit)
+                .cloned()
+                .collect();
+            tail.reverse();
+            Ok(json!({ "text": render::log(&tail) }))
         }
         "markers" => markers(engine, req, &a),
         "marker" => media_ops::marker(engine, req, &a),
@@ -301,7 +309,7 @@ fn notice(engine: &Arc<Engine>, req: &Request, a: &Args) {
     let Ok(shared) = engine.pick(req.project.as_deref()) else {
         return;
     };
-    let project = shared.lock().unwrap().name().to_string();
+    let project = engine.name_of(&shared);
     engine.emit(
         &project,
         json!({ "event": "activity", "project": project, "agent": agent(req), "text": text }),
@@ -456,7 +464,7 @@ fn app(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     let project = engine
         .pick(req.project.as_deref())
         .ok()
-        .map(|shared| shared.lock().unwrap().name().to_string());
+        .map(|shared| engine.name_of(&shared));
     let reached = engine.emit_to_apps(&json!({ "event": "app", "action": action, "project": project }));
     Ok(json!({ "connected": reached > 0, "action": action, "text": "" }))
 }
@@ -563,19 +571,19 @@ fn apply(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         Some(Value::Array(items)) if !items.is_empty() => items.clone(),
         _ => return Err(Error::BadArgs("a batch is a JSON list of edits".into())),
     };
-    let editor = shared.lock().unwrap().editor.clone();
-    commit(engine, req, &shared, move |_| {
-        let mut scratch = editor;
+    commit(engine, req, &shared, move |project| {
+        // Each item resolves against a scratch copy of the project as the
+        // items before it left it. Only the project is copied, not its history.
+        let mut scratch = project.clone();
         let mut ops = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let cmd = item
                 .get("op")
                 .and_then(Value::as_str)
                 .ok_or_else(|| Error::BadArgs(format!("item {} has no \"op\"", i + 1)))?;
-            let op = build_edit(cmd, &Args(item), &scratch.project)
+            let op = build_edit(cmd, &Args(item), &scratch)
                 .map_err(|e| Error::BadArgs(format!("item {} ({cmd}): {e}", i + 1)))?;
-            scratch
-                .apply(op.clone())
+            blade_core::edit::apply_to(&mut scratch, &op)
                 .map_err(|e| Error::BadArgs(format!("item {} ({cmd}): {e}", i + 1)))?;
             ops.push(op);
         }
@@ -742,17 +750,13 @@ fn markers(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
 // MARK: Projects
 
 fn status(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
-    let open = engine.open_projects();
+    let names = engine.project_names();
     let engine_line = format!(
         "engine {VERSION}, pid {}, up {}s",
         std::process::id(),
         engine.started.elapsed().as_secs()
     );
-    if req.project.is_none() && open.len() != 1 {
-        let names: Vec<String> = open
-            .iter()
-            .map(|p| p.lock().unwrap().name().to_string())
-            .collect();
+    if req.project.is_none() && names.len() != 1 {
         let text = if names.is_empty() {
             format!("{engine_line}\nno project open. Run: blade open <files or project>")
         } else {
@@ -765,7 +769,7 @@ fn status(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         return Ok(json!({ "engine": VERSION, "projects": names, "text": text }));
     }
     let shared = engine.pick(req.project.as_deref())?;
-    crate::sources::refresh(engine, &shared);
+    crate::sources::refresh(engine, &shared, false);
     let p = shared.lock().unwrap();
     let jobs: Vec<String> = engine
         .jobs

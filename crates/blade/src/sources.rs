@@ -3,9 +3,11 @@
 //! only when those differ. A missing file is looked for near the project and
 //! near where it was, matched by fingerprint, and relinked when found.
 
+use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use blade_core::edit::Op;
 use blade_core::model::{Author, Fingerprint, Source, SourceStatus};
@@ -19,26 +21,48 @@ const DEPTH: usize = 3;
 const ENTRIES: usize = 5000;
 /// The name relinks are logged under.
 const AGENT: &str = "blade";
+/// A search for a missing file that found nothing is not repeated for this
+/// long by `status` and `sources`. Opening a project always searches.
+const MISS_FOR: Duration = Duration::from_secs(15);
+
+/// Searches that found nothing, by the missing file's path and hash.
+fn misses() -> &'static Mutex<HashMap<String, Instant>> {
+    static MISSES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MISSES.get_or_init(Default::default)
+}
 
 /// Checks every source, relinks the ones that moved, and tells the app when
-/// anything changed. Returns one line per relink.
-pub fn refresh(engine: &Engine, shared: &Shared) -> Vec<String> {
-    let mut p = shared.lock().unwrap();
-    let project_dir = p.path.clone();
-    let mut changed = false;
+/// anything changed. Returns one line per relink. Looks at the disk without
+/// holding the project, so a slow disk or a search never holds up edits.
+/// With `fresh`, searches for missing files even if one just found nothing.
+pub fn refresh(engine: &Engine, shared: &Shared, fresh: bool) -> Vec<String> {
+    let (sources, project_dir, read_only) = {
+        let p = shared.lock().unwrap();
+        (p.project().sources.clone(), p.path.clone(), p.read_only)
+    };
+    let mut statuses = Vec::new();
     let mut moved = Vec::new();
-    for i in 0..p.project().sources.len() {
-        let s = p.project().sources[i].clone();
-        let status = status_of(&s);
+    for s in &sources {
+        let status = status_of(s);
         if status == SourceStatus::Offline
-            && !p.read_only
-            && let Some((path, print)) = find_moved(&s, &project_dir)
+            && !read_only
+            && let Some((path, print)) = search(s, &project_dir, fresh)
         {
             moved.push((s.id.clone(), path, print));
             continue;
         }
-        if s.status != status {
-            p.editor.project.sources[i].status = status;
+        statuses.push((s.id.clone(), s.path.clone(), status));
+    }
+
+    let mut p = shared.lock().unwrap();
+    let mut changed = false;
+    for (id, path, status) in statuses {
+        // Skip a source relinked while the disk was being checked.
+        if let Some(s) = p.editor.project.sources.iter_mut().find(|s| s.id == id)
+            && s.path == path
+            && s.status != status
+        {
+            s.status = status;
             changed = true;
         }
     }
@@ -61,6 +85,24 @@ pub fn refresh(engine: &Engine, shared: &Shared) -> Vec<String> {
         engine.emit_state(&p);
     }
     lines
+}
+
+/// `find_moved`, unless a search for the same file just found nothing.
+fn search(s: &Source, project_dir: &Path, fresh: bool) -> Option<(PathBuf, Fingerprint)> {
+    let key = format!("{}#{}", s.path, s.fingerprint.hash);
+    if !fresh
+        && let Some(when) = misses().lock().unwrap().get(&key)
+        && when.elapsed() < MISS_FOR
+    {
+        return None;
+    }
+    let found = find_moved(s, project_dir);
+    let mut misses = misses().lock().unwrap();
+    match found {
+        Some(_) => misses.remove(&key),
+        None => misses.insert(key, Instant::now()),
+    };
+    found
 }
 
 /// Whether the source's file is there and is still the same file.

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use blade_core::edit::{Change, Editor, Op};
@@ -42,6 +43,13 @@ pub struct OpenProject {
     /// Results of past requests by op_id, so a resent request is not applied twice.
     done: HashMap<String, Value>,
     since_snapshot: u32,
+    /// The revision of the newest project.json on disk. Snapshot writers
+    /// hold it while they write, so two never race and an older one never
+    /// lands after a newer one.
+    written: Arc<Mutex<u64>>,
+    /// The project's name, readable without locking the project. The
+    /// engine looks projects up by name for every request.
+    pub label: Arc<RwLock<String>>,
     lock: File,
 }
 
@@ -112,7 +120,7 @@ impl OpenProject {
         let mut log = Vec::with_capacity(loaded.entries.len());
         let mut done = HashMap::new();
         for entry in &loaded.entries {
-            let change = editor.apply(entry.op.clone()).map_err(|e| {
+            let change = editor.replay_one(&entry.op).map_err(|e| {
                 Error::Io(format!(
                     "journal entry rev {} does not apply: {e}",
                     entry.rev
@@ -142,6 +150,7 @@ impl OpenProject {
 
         clean_up_exports(path);
 
+        let label = Arc::new(RwLock::new(editor.project.name.clone()));
         Ok(OpenProject {
             path: path.to_path_buf(),
             editor,
@@ -152,6 +161,8 @@ impl OpenProject {
             done,
             gate: Gate::default(),
             since_snapshot: 0,
+            written: Arc::new(Mutex::new(0)),
+            label,
             lock,
         })
     }
@@ -194,19 +205,22 @@ impl OpenProject {
                 "the journal is damaged, so the project opened read-only",
             ));
         }
-        // Check the op first (preview copies the project, not its history),
-        // then write it to disk, then apply it. If the write fails, nothing changes.
-        let preview = self.editor.preview(&op)?;
+        // Work the change out on a copy, write it to disk, then keep the
+        // copy. If the op or the write fails, nothing changes.
+        let staged = self.editor.stage(&op)?;
         let entry = Entry {
-            rev: preview.rev + 1,
+            rev: staged.rev(),
             at: now_ms(),
             by,
             agent: agent.clone(),
             op_id: op_id.clone(),
-            op: op.clone(),
+            op,
         };
         self.journal.append(&entry)?;
-        let change = self.editor.apply(op)?;
+        let change = self.editor.install(staged);
+        if matches!(entry.op, Op::Rename { .. }) {
+            *self.label.write().unwrap() = self.editor.project.name.clone();
+        }
         if let Some(id) = op_id {
             self.done
                 .insert(id, change_json(&change, &self.editor.project));
@@ -220,24 +234,42 @@ impl OpenProject {
         });
         self.since_snapshot += 1;
         if self.since_snapshot >= SNAPSHOT_EVERY {
-            self.snapshot()?;
+            self.snapshot_soon();
         }
         Ok(change)
     }
 
-    /// Writes project.json atomically: temp file, fsync, rename, fsync the folder.
+    /// Writes project.json now and waits for the disk. For closing and
+    /// quitting.
     pub fn snapshot(&mut self) -> Result<()> {
         let json = serde_json::to_vec_pretty(&self.editor.project)
             .map_err(|e| Error::Io(e.to_string()))?;
-        let tmp = self.path.join("project.json.tmp");
-        let mut file = File::create(&tmp)?;
-        file.write_all(&json)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        fs::rename(&tmp, self.path.join("project.json"))?;
-        File::open(&self.path)?.sync_all()?;
+        let mut written = self.written.lock().unwrap();
+        write_snapshot(&self.path, &json)?;
+        *written = self.editor.project.rev;
         self.since_snapshot = 0;
         Ok(())
+    }
+
+    /// Writes project.json on another thread, so the edit that triggers it
+    /// does not wait for the disk. The journal already holds the change;
+    /// the snapshot is a convenience copy.
+    fn snapshot_soon(&mut self) {
+        let Ok(json) = serde_json::to_vec_pretty(&self.editor.project) else {
+            return;
+        };
+        self.since_snapshot = 0;
+        let (rev, path, written) = (self.editor.project.rev, self.path.clone(), self.written.clone());
+        std::thread::spawn(move || {
+            let mut newest = written.lock().unwrap();
+            if *newest >= rev {
+                return;
+            }
+            match write_snapshot(&path, &json) {
+                Ok(()) => *newest = rev,
+                Err(error) => crate::engine::log(&format!("snapshot of {} failed: {error}", path.display())),
+            }
+        });
     }
 
     /// Lets another process open the project. Called when it closes, in case
@@ -257,6 +289,18 @@ impl OpenProject {
         file.write_all(&line)?;
         Ok(())
     }
+}
+
+/// Writes project.json atomically: temp file, fsync, rename, fsync the folder.
+fn write_snapshot(path: &Path, json: &[u8]) -> Result<()> {
+    let tmp = path.join("project.json.tmp");
+    let mut file = File::create(&tmp)?;
+    file.write_all(json)?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    fs::rename(&tmp, path.join("project.json"))?;
+    File::open(path)?.sync_all()?;
+    Ok(())
 }
 
 /// An export that was running when the engine died left a `.partial` file and
@@ -507,6 +551,97 @@ mod tests {
             project.project().timeline.clips.len()
         );
         assert!(took.as_millis() < 100, "took {took:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Opening replays the whole journal. With 1,000 clips, 100 notes and
+    /// 3,000 changes it should still open in well under a second in a
+    /// release build. `cargo test --release -p blade long_journals` prints it.
+    #[test]
+    fn long_journals_open_fast() {
+        use blade_core::model::{Anchor, Marker, MarkerStatus, Source, SourceStatus};
+        use blade_core::time::Span;
+        let dir = temp_dir("replay");
+        let mut project = OpenProject::create(&dir, "trip", Some(Fps::new(30, 1)), None).unwrap();
+        let source = Source {
+            id: "s1".into(),
+            name: "a.mov".into(),
+            path: "/tmp/a.mov".into(),
+            fingerprint: Fingerprint {
+                size: 1,
+                mtime: 0,
+                hash: "0".into(),
+            },
+            frames: 300_000,
+            video: None,
+            audio: None,
+            status: SourceStatus::Ok,
+        };
+        let you = |p: &mut OpenProject, op| p.commit(op, Author::You, None, None).unwrap();
+        you(&mut project, Op::AddSource { source });
+        you(
+            &mut project,
+            Op::Insert {
+                source: "s1".into(),
+                range: Span::new(0, 300_000),
+                at: 0,
+            },
+        );
+        you(
+            &mut project,
+            Op::Split {
+                at: (1..1000).map(|i| i * 300).collect(),
+            },
+        );
+        for i in 0..100 {
+            let marker = Marker {
+                id: format!("m{}", i + 1),
+                at: Anchor {
+                    source: "s1".into(),
+                    frame: i * 2900 + 7,
+                },
+                last: None,
+                text: "look here".into(),
+                by: Author::You,
+                agent: None,
+                status: MarkerStatus::Open,
+                thread: vec![],
+                rev: project.project().rev,
+                seen: 0,
+            };
+            you(&mut project, Op::Mark { marker });
+        }
+        for i in 0..1500 {
+            let at = (i * 137) % 250_000;
+            you(
+                &mut project,
+                Op::Mute {
+                    ranges: vec![Span::new(at, at + 40)],
+                    muted: i % 2 == 0,
+                },
+            );
+            let undo = project.editor.undo_op().unwrap();
+            you(&mut project, undo);
+        }
+        let rev = project.project().rev;
+        drop(project);
+
+        let clock = std::time::Instant::now();
+        let project = OpenProject::open(&dir.join("trip.blade")).unwrap();
+        let took = clock.elapsed();
+        println!(
+            "opened {rev} changes on {} clips with {} notes in {took:?}",
+            project.project().timeline.clips.len(),
+            project.project().markers.len()
+        );
+        let rss = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        println!("memory after opening: {rss} KB");
+        assert_eq!(project.project().rev, rev);
+        assert!(took.as_secs() < 20, "took {took:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 

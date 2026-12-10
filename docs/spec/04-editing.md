@@ -67,6 +67,8 @@ Undo steps back through timeline edits: split, delete, keep, move, copy, insert,
 
 Undo and redo are changes too. `undo` adds a journal entry that sets the timeline back to what it was before the last edit. Nothing is removed from the journal, so any past revision can be brought back with `blade restore <rev>`, which is itself an undoable edit.
 
+The engine keeps each past timeline as the clips that change replaced, with a whole copy every 32 changes. A 1,000-clip timeline costs a few hundred bytes per edit instead of a full copy, and bringing back any revision replays at most 32 small changes.
+
 The person and the agent share one undo history. Cmd-Z in the app can undo the agent's last edit, and `blade undo` can undo the person's. `blade log` shows who did what.
 
 ## Batches

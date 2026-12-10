@@ -2,13 +2,14 @@
 //! time per project, runs media jobs, and pushes state to subscribers.
 //! See docs/spec/02-architecture.md and docs/spec/08-protocol.md.
 
-use std::collections::HashMap;
+use std::any::Any;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,14 +18,19 @@ use anyhow::Context;
 /// file may be replaced by a newer build while the engine runs.
 static BUILT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
+use blade_core::model::Project;
 use blade_core::protocol::{ClientHello, EngineHello, EngineInfo, PROTOCOL, Request, Response};
 use blade_core::{Error, Result};
 use blade_media::MediaBackend;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::client::VERSION;
 use crate::paths;
 use crate::project::OpenProject;
+
+/// Most parsed results kept in memory: a few per source of the projects open.
+const MEMO_ENTRIES: usize = 64;
 
 /// The engine quits after this long with no clients and no running export.
 const IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -47,10 +53,124 @@ impl Default for Dirs {
     }
 }
 
-/// A client that asked for events. `sink` returns false once the client is gone.
+/// A client that asked for events.
 struct Subscriber {
     project: String,
-    sink: Box<dyn Fn(&Value) -> bool + Send>,
+    outbox: Arc<Outbox>,
+}
+
+/// Most events waiting for one subscriber. A client this far behind is
+/// stuck, and is dropped.
+const MOST_QUEUED: usize = 10_000;
+/// A subscriber that takes longer than this to read one event is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Events waiting to be written to one subscriber. Its own thread writes
+/// them, so a client that reads slowly never holds up the engine or the
+/// project. A newer event with the same key, like the state of the same
+/// project, replaces one still waiting: a client that falls behind skips
+/// straight to the newest state.
+#[derive(Default)]
+pub struct Outbox {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    events: VecDeque<(Option<String>, Arc<Vec<u8>>)>,
+    closed: bool,
+}
+
+impl Outbox {
+    /// Queues one encoded line. False once the subscriber is gone.
+    fn push(&self, key: Option<&str>, line: &Arc<Vec<u8>>) -> bool {
+        let mut queue = self.queue.lock().unwrap();
+        if queue.closed {
+            return false;
+        }
+        if let Some(key) = key {
+            queue.events.retain(|(k, _)| k.as_deref() != Some(key));
+        }
+        if queue.events.len() >= MOST_QUEUED {
+            queue.closed = true;
+            self.ready.notify_all();
+            return false;
+        }
+        queue.events.push_back((key.map(String::from), line.clone()));
+        self.ready.notify_one();
+        true
+    }
+
+    pub fn close(&self) {
+        self.queue.lock().unwrap().closed = true;
+        self.ready.notify_all();
+    }
+
+    /// The next line to write, waiting for one. None once closed.
+    fn next(&self) -> Option<Arc<Vec<u8>>> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if queue.closed {
+                return None;
+            }
+            if let Some((_, line)) = queue.events.pop_front() {
+                return Some(line);
+            }
+            queue = self.ready.wait(queue).unwrap();
+        }
+    }
+}
+
+/// One open project, with what requests look it up by, readable without
+/// locking the project.
+struct Entry {
+    shared: Shared,
+    path: PathBuf,
+    name: Arc<RwLock<String>>,
+}
+
+impl Entry {
+    fn name(&self) -> String {
+        self.name.read().unwrap().clone()
+    }
+}
+
+/// What a state event carries, written straight to JSON from the project.
+#[derive(Serialize)]
+struct StateEvent<'a> {
+    event: &'static str,
+    project: &'a str,
+    state: StateBody<'a>,
+}
+
+#[derive(Serialize)]
+struct StateBody<'a> {
+    #[serde(flatten)]
+    project: &'a Project,
+    filmstrips: serde_json::Map<String, Value>,
+    path: String,
+    lock: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last: Option<Value>,
+}
+
+/// Events that only matter as their newest copy, keyed so a newer one
+/// replaces an older one still queued.
+fn event_key(event: &Value) -> Option<String> {
+    let kind = event["event"].as_str()?;
+    let project = event["project"].as_str().unwrap_or("");
+    match kind {
+        "state" | "lock" | "activity" => Some(format!("{kind}:{project}")),
+        "job" => Some(format!("job:{}", event["job"].as_str().unwrap_or(""))),
+        _ => None,
+    }
+}
+
+fn encode_line(value: &impl Serialize) -> Arc<Vec<u8>> {
+    let mut line = serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec());
+    line.push(b'\n');
+    Arc::new(line)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,12 +229,14 @@ impl Job {
 pub struct Engine {
     pub media: Arc<dyn MediaBackend>,
     pub dirs: Dirs,
-    projects: Mutex<Vec<Shared>>,
+    projects: Mutex<Vec<Entry>>,
     subscribers: Mutex<Vec<Subscriber>>,
     pub jobs: Mutex<Vec<Arc<Job>>>,
     next_job: AtomicU32,
     /// Filmstrip descriptions by source fingerprint hash, sent with state.
     pub filmstrips: Mutex<HashMap<String, Value>>,
+    /// Results read from the cache folder, parsed, kept in memory. See `remembered`.
+    memo: Mutex<HashMap<String, Arc<dyn Any + Send + Sync>>>,
     pub started: Instant,
     pub clients: AtomicUsize,
     last_active: Mutex<Instant>,
@@ -130,10 +252,29 @@ impl Engine {
             jobs: Mutex::new(Vec::new()),
             next_job: AtomicU32::new(1),
             filmstrips: Mutex::new(HashMap::new()),
+            memo: Mutex::new(HashMap::new()),
             started: Instant::now(),
             clients: AtomicUsize::new(0),
             last_active: Mutex::new(Instant::now()),
         }
+    }
+
+    /// A parsed result kept under `key`, if it is there and of type `T`.
+    /// Text, speech and motion results are read from disk and parsed once,
+    /// not on every request.
+    pub fn remembered<T: Any + Send + Sync>(&self, key: &str) -> Option<Arc<T>> {
+        let found = self.memo.lock().unwrap().get(key).cloned()?;
+        found.downcast::<T>().ok()
+    }
+
+    /// Keeps a parsed result. Past `MEMO_ENTRIES` the oldest go, roughly:
+    /// everything is dropped and read again when next asked for.
+    pub fn remember<T: Any + Send + Sync>(&self, key: &str, value: Arc<T>) {
+        let mut memo = self.memo.lock().unwrap();
+        if memo.len() >= MEMO_ENTRIES && !memo.contains_key(key) {
+            memo.clear();
+        }
+        memo.insert(key.to_string(), value);
     }
 
     pub fn touch(&self) {
@@ -141,24 +282,55 @@ impl Engine {
     }
 
     pub fn open_projects(&self) -> Vec<Shared> {
-        self.projects.lock().unwrap().clone()
+        self.projects
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.shared.clone())
+            .collect()
+    }
+
+    /// Names of the open projects, without locking any of them.
+    pub fn project_names(&self) -> Vec<String> {
+        self.projects.lock().unwrap().iter().map(Entry::name).collect()
+    }
+
+    /// The name of an open project, without locking it.
+    pub fn name_of(&self, shared: &Shared) -> String {
+        let found = self
+            .projects
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| Arc::ptr_eq(&e.shared, shared))
+            .map(Entry::name);
+        found.unwrap_or_else(|| shared.lock().unwrap().name().to_string())
+    }
+
+    /// The open project at `path`, if any.
+    fn open_at(&self, path: &Path) -> Option<Shared> {
+        self.projects
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.shared.clone())
     }
 
     /// The project a request is for. See "Conventions" in docs/spec/05-cli.md.
+    /// Looks projects up without locking them, so a busy project never holds
+    /// up requests for another.
     pub fn pick(self: &Arc<Self>, name: Option<&str>) -> Result<Shared> {
-        let open = self.open_projects();
         let Some(name) = name else {
+            let open = self.projects.lock().unwrap();
             return match open.len() {
-                1 => Ok(open[0].clone()),
+                1 => Ok(open[0].shared.clone()),
                 0 => Err(Error::coded(
                     "no_project",
                     "no project is open. Run: blade open <files or project>",
                 )),
                 _ => {
-                    let names: Vec<String> = open
-                        .iter()
-                        .map(|p| p.lock().unwrap().name().to_string())
-                        .collect();
+                    let names: Vec<String> = open.iter().map(Entry::name).collect();
                     Err(Error::coded(
                         "ambiguous_project",
                         format!(
@@ -171,13 +343,17 @@ impl Engine {
             };
         };
         let wanted = self.project_path(name);
-        for shared in &open {
-            let p = shared.lock().unwrap();
-            if p.name() == name || p.path == wanted {
-                return Ok(shared.clone());
-            }
+        let found = self
+            .projects
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.path == wanted || *e.name.read().unwrap() == name)
+            .map(|e| e.shared.clone());
+        match found {
+            Some(shared) => Ok(shared),
+            None => self.open(&wanted),
         }
-        self.open(&wanted)
     }
 
     /// A name means a folder in the projects dir; anything with a slash or a
@@ -192,10 +368,8 @@ impl Engine {
 
     /// Opens a project folder, or returns it if it is already open.
     pub fn open(self: &Arc<Self>, path: &Path) -> Result<Shared> {
-        for shared in self.open_projects() {
-            if shared.lock().unwrap().path == path {
-                return Ok(shared);
-            }
+        if let Some(shared) = self.open_at(path) {
+            return Ok(shared);
         }
         Ok(self.open_checked(path)?.0)
     }
@@ -203,14 +377,12 @@ impl Engine {
     /// Opens a project and checks its source files, relinking any that
     /// moved. Returns what it relinked, one line each.
     pub fn open_checked(self: &Arc<Self>, path: &Path) -> Result<(Shared, Vec<String>)> {
-        for shared in self.open_projects() {
-            if shared.lock().unwrap().path == path {
-                return Ok((shared, Vec::new()));
-            }
+        if let Some(shared) = self.open_at(path) {
+            return Ok((shared, Vec::new()));
         }
         let project = OpenProject::open(path)?;
         let shared = self.register(project);
-        let relinked = crate::sources::refresh(self, &shared);
+        let relinked = crate::sources::refresh(self, &shared, true);
         if !relinked.is_empty() {
             crate::media_ops::start_filmstrips(self, &shared);
         }
@@ -221,8 +393,14 @@ impl Engine {
         let recovered = project.recovered.clone();
         let name = project.name().to_string();
         let path = project.path.display().to_string();
+        let entry_path = project.path.clone();
+        let label = project.label.clone();
         let shared = Arc::new(Mutex::new(project));
-        self.projects.lock().unwrap().push(shared.clone());
+        self.projects.lock().unwrap().push(Entry {
+            shared: shared.clone(),
+            path: entry_path,
+            name: label,
+        });
         self.emit(
             &name,
             json!({"event": "opened", "project": name, "path": path}),
@@ -247,23 +425,55 @@ impl Engine {
         self.projects
             .lock()
             .unwrap()
-            .retain(|s| !Arc::ptr_eq(s, shared));
+            .retain(|e| !Arc::ptr_eq(&e.shared, shared));
         self.emit(&name, json!({"event": "closed", "project": name}));
         Ok(name)
     }
 
-    pub fn subscribe(&self, project: &str, sink: Box<dyn Fn(&Value) -> bool + Send>) {
+    /// Starts sending events for `project` (or `*` for all) to a client.
+    /// Returns its outbox, which the connection closes when the client goes.
+    pub fn subscribe(&self, project: &str, writer: Arc<Mutex<UnixStream>>) -> Arc<Outbox> {
+        let outbox = Arc::new(Outbox::default());
+        let out = outbox.clone();
+        if let Ok(stream) = writer.lock() {
+            let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        }
+        thread::spawn(move || {
+            while let Some(line) = out.next() {
+                if writer.lock().unwrap().write_all(&line).is_err() {
+                    out.close();
+                }
+            }
+        });
         self.subscribers.lock().unwrap().push(Subscriber {
             project: project.into(),
-            sink,
+            outbox: outbox.clone(),
         });
+        outbox
+    }
+
+    /// Whether anyone listens to this project's events.
+    fn heard(&self, project: &str) -> bool {
+        self.subscribers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s.project == "*" || s.project == project)
     }
 
     /// Sends an event to everyone subscribed to this project or to `*`.
+    /// Encodes it once and only queues it, so this never waits on a client.
     pub fn emit(&self, project: &str, event: Value) {
+        if !self.heard(project) {
+            return;
+        }
+        self.send(project, event_key(&event).as_deref(), &encode_line(&event));
+    }
+
+    fn send(&self, project: &str, key: Option<&str>, line: &Arc<Vec<u8>>) {
         self.subscribers.lock().unwrap().retain(|s| {
             if s.project == "*" || s.project == project {
-                (s.sink)(&event)
+                s.outbox.push(key, line)
             } else {
                 true
             }
@@ -272,39 +482,49 @@ impl Engine {
 
     /// The whole project, plus filmstrips, to every subscriber. See 08-protocol.md.
     pub fn emit_state(&self, p: &OpenProject) {
-        let mut state = serde_json::to_value(p.project()).unwrap_or(Value::Null);
+        let name = p.name();
+        if !self.heard(name) {
+            return;
+        }
         let strips = self.filmstrips.lock().unwrap();
-        let mut by_source = serde_json::Map::new();
+        let mut filmstrips = serde_json::Map::new();
         for source in &p.project().sources {
             if let Some(strip) = strips.get(&source.fingerprint.hash) {
-                by_source.insert(source.id.clone(), strip.clone());
+                filmstrips.insert(source.id.clone(), strip.clone());
             }
         }
         drop(strips);
-        state["filmstrips"] = Value::Object(by_source);
-        state["path"] = json!(p.path.display().to_string());
-        state["lock"] = p.lock_json();
         // Who made the last change, so the app can show what an agent did.
-        if let Some(last) = p.log.last() {
-            state["last"] = json!({
+        let last = p.log.last().map(|last| {
+            json!({
                 "rev": last.rev,
                 "by": last.by,
                 "agent": last.agent,
                 "summary": last.summary,
                 "at": last.at,
-            });
-        }
-        let name = p.name().to_string();
-        self.emit(
-            &name,
-            json!({"event": "state", "project": name, "state": state}),
-        );
+            })
+        });
+        let event = StateEvent {
+            event: "state",
+            project: name,
+            state: StateBody {
+                project: p.project(),
+                filmstrips,
+                path: p.path.display().to_string(),
+                lock: p.lock_json(),
+                last,
+            },
+        };
+        let key = format!("state:{name}");
+        self.send(name, Some(&key), &encode_line(&event));
     }
 
     pub fn new_job(&self, kind: &str, project: &str, detail: String) -> Arc<Job> {
         let id = format!("j{}", self.next_job.fetch_add(1, Ordering::SeqCst));
         let job = Arc::new(Job::new(id, kind, project, detail));
-        self.jobs.lock().unwrap().push(job.clone());
+        let mut jobs = self.jobs.lock().unwrap();
+        forget_old_jobs(&mut jobs);
+        jobs.push(job.clone());
         job
     }
 
@@ -321,6 +541,7 @@ impl Engine {
         }
         let id = format!("j{}", self.next_job.fetch_add(1, Ordering::SeqCst));
         let job = Arc::new(Job::new(id, kind, project, detail.to_string()));
+        forget_old_jobs(&mut jobs);
         jobs.push(job.clone());
         (job, true)
     }
@@ -328,12 +549,13 @@ impl Engine {
     /// Sends an event to every subscriber of all projects, which is how the
     /// app listens. Returns how many got it.
     pub fn emit_to_apps(&self, event: &Value) -> usize {
+        let line = encode_line(event);
         let mut reached = 0;
         self.subscribers.lock().unwrap().retain(|s| {
             if s.project != "*" {
                 return true;
             }
-            let alive = (s.sink)(event);
+            let alive = s.outbox.push(None, &line);
             reached += usize::from(alive);
             alive
         });
@@ -378,6 +600,21 @@ impl Engine {
             .iter()
             .any(|j| j.kind == "export" && j.is_running())
     }
+}
+
+/// Finished jobs kept for `blade jobs`; older ones are forgotten.
+const FINISHED_JOBS: usize = 50;
+
+fn forget_old_jobs(jobs: &mut Vec<Arc<Job>>) {
+    let finished = jobs.iter().filter(|j| !j.is_running()).count();
+    let mut extra = finished.saturating_sub(FINISHED_JOBS);
+    jobs.retain(|j| {
+        if extra > 0 && !j.is_running() {
+            extra -= 1;
+            return false;
+        }
+        true
+    });
 }
 
 pub fn serve() -> anyhow::Result<()> {
@@ -450,6 +687,8 @@ fn connection(stream: UnixStream, engine: Arc<Engine>) -> anyhow::Result<()> {
     // Responses and events share the stream, so writes take a lock.
     let writer = Arc::new(Mutex::new(stream));
     let mut line = String::new();
+    // Event queues this client opened; closed when it goes.
+    let outboxes = Outboxes::default();
 
     if reader.read_line(&mut line)? == 0 {
         return Ok(());
@@ -488,15 +727,12 @@ fn connection(stream: UnixStream, engine: Arc<Engine>) -> anyhow::Result<()> {
 
         if request.cmd == "subscribe" {
             let project = request.project.clone().unwrap_or_else(|| "*".into());
-            let out = writer.clone();
-            engine.subscribe(
-                &project,
-                Box::new(move |event| write_line(&out, event).is_ok()),
-            );
             write_line(
                 &writer,
                 &serde_json::to_value(Response::ok(request.id, json!({"subscribed": project})))?,
             )?;
+            let outbox = engine.subscribe(&project, writer.clone());
+            outboxes.0.lock().unwrap().push(outbox);
             // A new subscriber gets the current state of every matching project.
             for shared in engine.open_projects() {
                 let p = shared.lock().unwrap();
@@ -514,6 +750,19 @@ fn connection(stream: UnixStream, engine: Arc<Engine>) -> anyhow::Result<()> {
             engine.shutdown();
             let _ = fs::remove_file(paths::socket());
             std::process::exit(0);
+        }
+    }
+}
+
+/// Closes a connection's event queues when it ends, so their writer
+/// threads stop and the engine stops queuing for a client that is gone.
+#[derive(Default)]
+struct Outboxes(Mutex<Vec<Arc<Outbox>>>);
+
+impl Drop for Outboxes {
+    fn drop(&mut self) {
+        for outbox in self.0.lock().unwrap().iter() {
+            outbox.close();
         }
     }
 }

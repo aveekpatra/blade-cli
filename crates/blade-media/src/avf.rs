@@ -10,6 +10,7 @@ mod decode;
 mod draw;
 mod export;
 mod motion;
+mod pool;
 mod probe;
 mod see;
 mod source;

@@ -1,6 +1,8 @@
 //! One track of clips, end to end, no gaps. Every edit splits at some frames,
 //! then rearranges whole clips. See docs/spec/04-editing.md.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::time::{Frame, Span};
@@ -26,6 +28,11 @@ impl Clip {
 
     pub fn is_empty(&self) -> bool {
         self.len() <= 0
+    }
+
+    /// Whether this clip shows frame `frame` of source `source`.
+    pub fn shows(&self, source: &str, frame: Frame) -> bool {
+        self.source == source && self.src_in <= frame && frame < self.src_out
     }
 }
 
@@ -104,11 +111,60 @@ impl Timeline {
     /// Every place a source frame shows on the timeline, in order.
     pub fn positions_of(&self, source: &str, frame: Frame) -> Vec<Frame> {
         self.placed()
-            .filter(|(_, clip)| {
-                clip.source == source && clip.src_in <= frame && frame < clip.src_out
-            })
+            .filter(|(_, clip)| clip.shows(source, frame))
             .map(|(start, clip)| start + frame - clip.src_in)
             .collect()
+    }
+
+    /// The first place a source frame shows on the timeline.
+    pub fn first_position_of(&self, source: &str, frame: Frame) -> Option<Frame> {
+        self.placed()
+            .find(|(_, clip)| clip.shows(source, frame))
+            .map(|(start, clip)| start + frame - clip.src_in)
+    }
+
+    /// Splits at the edges of `ranges`, which `normalize` has sorted and
+    /// merged, in one pass. Returns, for each clip after the splits, whether
+    /// it lies inside a range. Gives new clips the same ids as calling
+    /// `split` at each edge from left to right would.
+    fn split_at_edges(&mut self, ranges: &[Span], ids: &mut Ids) -> Vec<bool> {
+        let mut edges = ranges.iter().flat_map(|r| [r.start, r.end]).peekable();
+        let mut clips = Vec::with_capacity(self.clips.len() + ranges.len() * 2);
+        let mut inside = Vec::with_capacity(clips.capacity());
+        let mut next_range = 0;
+        let mut is_inside = |at: Frame| {
+            while next_range < ranges.len() && ranges[next_range].end <= at {
+                next_range += 1;
+            }
+            ranges.get(next_range).is_some_and(|r| r.contains(at))
+        };
+        let mut start = 0;
+        for mut clip in std::mem::take(&mut self.clips) {
+            let end = start + clip.len();
+            while let Some(&t) = edges.peek() {
+                if t <= start {
+                    edges.next();
+                    continue;
+                }
+                if t >= end {
+                    break;
+                }
+                let mut right = clip.clone();
+                right.id = ids.next_clip();
+                right.src_in += t - start;
+                clip.src_out = right.src_in;
+                inside.push(is_inside(start));
+                clips.push(clip);
+                clip = right;
+                start = t;
+                edges.next();
+            }
+            inside.push(is_inside(start));
+            clips.push(clip);
+            start = end;
+        }
+        self.clips = clips;
+        inside
     }
 
     /// Makes `t` a clip boundary and returns the index of the clip that starts
@@ -138,18 +194,20 @@ impl Timeline {
     /// the timeline before the call. Returns the number of frames removed.
     pub fn delete(&mut self, ranges: &[Span], ids: &mut Ids) -> Frame {
         let ranges = normalize(ranges, self.len());
-        for range in &ranges {
-            self.split(range.start, ids);
-            self.split(range.end, ids);
+        if ranges.is_empty() {
+            return 0;
         }
-        let before = self.len();
-        let mut start = 0;
+        let inside = self.split_at_edges(&ranges, ids);
+        let mut removed = 0;
+        let mut flags = inside.into_iter();
         self.clips.retain(|clip| {
-            let at = start;
-            start += clip.len();
-            !ranges.iter().any(|range| range.contains(at))
+            let cut = flags.next().unwrap_or(false);
+            if cut {
+                removed += clip.len();
+            }
+            !cut
         });
-        before - self.len()
+        removed
     }
 
     /// Removes everything outside `ranges`. Fails if no range touches the
@@ -274,18 +332,16 @@ impl Timeline {
     /// Sets the muted flag on the frames in `ranges`. Returns how many clips changed.
     pub fn set_muted(&mut self, ranges: &[Span], muted: bool, ids: &mut Ids) -> usize {
         let ranges = normalize(ranges, self.len());
-        for range in &ranges {
-            self.split(range.start, ids);
-            self.split(range.end, ids);
+        if ranges.is_empty() {
+            return 0;
         }
+        let inside = self.split_at_edges(&ranges, ids);
         let mut changed = 0;
-        let mut start = 0;
-        for clip in &mut self.clips {
-            if clip.muted != muted && ranges.iter().any(|range| range.contains(start)) {
+        for (clip, inside) in self.clips.iter_mut().zip(inside) {
+            if inside && clip.muted != muted {
                 clip.muted = muted;
                 changed += 1;
             }
-            start += clip.len();
         }
         changed
     }
@@ -323,6 +379,67 @@ impl Timeline {
             )));
         }
         Ok(())
+    }
+}
+
+/// Where each source's frames show on a timeline, built once to look up
+/// many source frames, like every marker after an edit.
+pub struct Places<'a> {
+    by_source: HashMap<&'a str, Runs>,
+}
+
+/// One source's clips as (in, out, timeline start), sorted by `in`, and the
+/// furthest `out` among each clip and those before it.
+#[derive(Default)]
+struct Runs {
+    clips: Vec<(Frame, Frame, Frame)>,
+    reach: Vec<Frame>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(timeline: &'a Timeline) -> Places<'a> {
+        let mut by_source: HashMap<&str, Runs> = HashMap::new();
+        for (start, clip) in timeline.placed() {
+            by_source
+                .entry(clip.source.as_str())
+                .or_default()
+                .clips
+                .push((clip.src_in, clip.src_out, start));
+        }
+        for runs in by_source.values_mut() {
+            runs.clips.sort_unstable();
+            let mut furthest = Frame::MIN;
+            runs.reach = runs
+                .clips
+                .iter()
+                .map(|&(_, out, _)| {
+                    furthest = furthest.max(out);
+                    furthest
+                })
+                .collect();
+        }
+        Places { by_source }
+    }
+
+    /// The same as `Timeline::first_position_of`.
+    pub fn first(&self, source: &str, frame: Frame) -> Option<Frame> {
+        let runs = self.by_source.get(source)?;
+        let mut j = runs.clips.partition_point(|&(src_in, _, _)| src_in <= frame);
+        let mut best: Option<Frame> = None;
+        // Walk back through clips that start at or before `frame`, until no
+        // earlier clip reaches it. Footage used once stops after one step.
+        while j > 0 {
+            j -= 1;
+            if runs.reach[j] <= frame {
+                break;
+            }
+            let (src_in, src_out, start) = runs.clips[j];
+            if frame < src_out {
+                let at = start + frame - src_in;
+                best = Some(best.map_or(at, |b| b.min(at)));
+            }
+        }
+        best
     }
 }
 
@@ -532,6 +649,85 @@ mod tests {
         assert_eq!(t.positions_of("a", 150), [50]);
         assert_eq!(t.positions_of("a", 50), Vec::<Frame>::new());
         assert_eq!(t.span_of("c2"), Some(Span::new(100, 150)));
+    }
+
+    /// The plain way to delete and mute: split at each edge, then look at
+    /// every clip. The one-pass versions must give the same clips and ids.
+    fn delete_slow(t: &mut Timeline, ranges: &[Span], ids: &mut Ids) -> Frame {
+        let ranges = normalize(ranges, t.len());
+        for range in &ranges {
+            t.split(range.start, ids);
+            t.split(range.end, ids);
+        }
+        let before = t.len();
+        let mut start = 0;
+        t.clips.retain(|clip| {
+            let at = start;
+            start += clip.len();
+            !ranges.iter().any(|range| range.contains(at))
+        });
+        before - t.len()
+    }
+
+    fn mute_slow(t: &mut Timeline, ranges: &[Span], muted: bool, ids: &mut Ids) -> usize {
+        let ranges = normalize(ranges, t.len());
+        for range in &ranges {
+            t.split(range.start, ids);
+            t.split(range.end, ids);
+        }
+        let mut changed = 0;
+        let mut start = 0;
+        for clip in &mut t.clips {
+            if clip.muted != muted && ranges.iter().any(|range| range.contains(start)) {
+                clip.muted = muted;
+                changed += 1;
+            }
+            start += clip.len();
+        }
+        changed
+    }
+
+    #[test]
+    fn one_pass_edits_match_splitting_at_each_edge() {
+        let mut seed: u64 = 7;
+        let mut next = |below: i64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % below as u64) as i64
+        };
+        for _ in 0..2000 {
+            let parts: Vec<(&str, Frame, Frame)> = (0..1 + next(12))
+                .map(|_| {
+                    let start = next(100);
+                    (["a", "b"][next(2) as usize], start, start + 1 + next(40))
+                })
+                .collect();
+            let (mut fast, mut fast_ids) = timeline(&parts);
+            for clip in fast.clips.iter_mut() {
+                clip.muted = next(3) == 0;
+            }
+            let (mut slow, mut slow_ids) = (fast.clone(), fast_ids.clone());
+            let len = fast.len();
+            let ranges: Vec<Span> = (0..next(6))
+                .map(|_| {
+                    let start = next(len + 20) - 10;
+                    Span::new(start, start + next(30))
+                })
+                .collect();
+            if next(2) == 0 {
+                let muted = next(2) == 0;
+                assert_eq!(
+                    fast.set_muted(&ranges, muted, &mut fast_ids),
+                    mute_slow(&mut slow, &ranges, muted, &mut slow_ids)
+                );
+            } else {
+                assert_eq!(
+                    fast.delete(&ranges, &mut fast_ids),
+                    delete_slow(&mut slow, &ranges, &mut slow_ids)
+                );
+            }
+            assert_eq!(shape(&fast), shape(&slow), "ranges {ranges:?} on {parts:?}");
+            assert_eq!(fast_ids.clip, slow_ids.clip);
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-.PHONY: test cli app snapshot run install-cli release clean
+.PHONY: test cli app snapshot run install-cli release bench clean
 
 test:
 	cargo test --workspace
@@ -25,6 +25,11 @@ release: cli
 	rm -rf dist && mkdir -p dist
 	ditto -c -k --keepParent build/Build/Products/Release/Blade.app dist/Blade-macos-arm64.zip
 	cd dist && shasum -a 256 Blade-macos-arm64.zip > SHA256SUMS
+
+# Times the CLI against the speed targets in docs/spec/07-media.md, with its
+# own engine in a scratch home. make bench VIDEO=path/to/recording.mp4
+bench: cli
+	scripts/bench.zsh "$(VIDEO)" $(CURDIR)/target/release/blade $(EXPORT)
 
 install-cli: cli
 	mkdir -p $(HOME)/.local/bin

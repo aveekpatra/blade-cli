@@ -23,7 +23,8 @@ use objc2_core_text::{
     kCTForegroundColorFromContextAttributeName,
 };
 
-use super::decode::{self, by_source, generate, generator, write_jpeg};
+use super::decode::{self, by_source, generate, generator, split_runs, write_jpeg};
+use super::pool::pool;
 use super::source::Source;
 use crate::{Filmstrip, MediaError, Result, SheetRequest, SheetTile};
 
@@ -228,10 +229,14 @@ fn sheet_images(
     layout: &SheetLayout,
 ) -> Result<Vec<Option<CFRetained<CGImage>>>> {
     let tiles = &request.tiles;
-    let groups = by_source(tiles.iter().map(|t| t.path.as_path()));
     let max = CGSize::new(layout.tile_width as f64, layout.tile_height as f64);
+    let mut runs: Vec<(&Path, Vec<usize>)> = Vec::new();
+    for (path, mut list) in by_source(tiles.iter().map(|t| t.path.as_path())) {
+        list.sort_by(|&a, &b| tiles[a].seconds.total_cmp(&tiles[b].seconds));
+        runs.extend(split_runs(&list).into_iter().map(|run| (path, run.to_vec())));
+    }
     let decoded: Vec<Decoded> = thread::scope(|scope| {
-        let workers: Vec<_> = groups
+        let workers: Vec<_> = runs
             .into_iter()
             .map(|(path, list)| scope.spawn(move || decode_tiles(path, list, tiles, max)))
             .collect();
@@ -253,22 +258,25 @@ fn sheet_images(
     Ok(images)
 }
 
-/// Decodes the tiles `list`, all from `path`, in time order, fitting each
-/// inside `max`.
-fn decode_tiles(path: &Path, mut list: Vec<usize>, tiles: &[SheetTile], max: CGSize) -> Decoded {
+/// Decodes the tiles `list`, all from `path` and in time order, on a
+/// decoder from the pool, fitting each inside `max`.
+fn decode_tiles(path: &Path, list: Vec<usize>, tiles: &[SheetTile], max: CGSize) -> Decoded {
     autoreleasepool(|_| {
-        list.sort_by(|&a, &b| tiles[a].seconds.total_cmp(&tiles[b].seconds));
-        let source = Source::open(path)?;
-        let generator = generator(&source, max, 0.0);
+        let lease = pool().take(path)?;
+        lease.set(max, 0.0);
         let times: Vec<_> = list
             .iter()
-            .map(|&i| source.time_at(tiles[i].seconds))
+            .map(|&i| lease.source.time_at(tiles[i].seconds))
             .collect();
         let mut found = Vec::with_capacity(list.len());
-        generate(&generator, &times, |slot, image| {
+        let decoded = generate(&lease.generator, &times, |slot, image| {
             found.push((list[slot], image));
             Ok(())
-        })?;
+        });
+        if let Err(error) = decoded {
+            lease.discard();
+            return Err(error);
+        }
         Ok(found)
     })
 }

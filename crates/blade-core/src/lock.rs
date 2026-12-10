@@ -28,9 +28,16 @@ pub struct Lock {
     pub until: i64,
 }
 
+/// An agent's renewed hold is told to the app again once it has moved this
+/// far past what the app was last told, so the app's countdown stays right
+/// without an event for every request.
+const RETELL_MS: i64 = 10_000;
+
 #[derive(Clone, Debug, Default)]
 pub struct Gate {
     lock: Option<Lock>,
+    /// The expiry last reported as a change, see `agent`.
+    told_until: i64,
 }
 
 impl Gate {
@@ -41,7 +48,9 @@ impl Gate {
 
     /// An agent's request. Takes or renews the agent's hold, unless the
     /// person holds the timeline: then reads go through and edits are
-    /// refused with `taken_over`. Returns true when the lock changed.
+    /// refused with `taken_over`. Returns true when the app should hear of
+    /// it: a new holder, a new activity, or a lease renewed well past what
+    /// was last told.
     pub fn agent(&mut self, name: &str, doing: Option<&str>, edit: bool, now: i64) -> Result<bool> {
         if let Some(Lock { holder: Holder::Person, .. }) = self.current(now) {
             return if edit {
@@ -59,13 +68,23 @@ impl Gate {
             (None, Some(lock)) => lock.doing.clone(),
             (None, None) => String::new(),
         };
-        let until = held.map_or(0, |l| l.until).max(now + AGENT_LEASE_MS);
+        let until = held.as_ref().map_or(0, |l| l.until).max(now + AGENT_LEASE_MS);
+        let holder = Holder::Agent(name.to_string());
+        let changed = match &held {
+            Some(lock) => {
+                lock.holder != holder || lock.doing != doing || until - self.told_until >= RETELL_MS
+            }
+            None => true,
+        };
+        if changed {
+            self.told_until = until;
+        }
         self.lock = Some(Lock {
-            holder: Holder::Agent(name.to_string()),
+            holder,
             doing,
             until,
         });
-        Ok(true)
+        Ok(changed)
     }
 
     /// An agent asks to hold the timeline for `for_ms`, through a long
@@ -143,6 +162,20 @@ mod tests {
         let lock = gate.current(3_000).unwrap();
         assert_eq!(lock.holder, Holder::Agent("codex".into()));
         assert_eq!(lock.doing, "searching", "no new text keeps the last one");
+    }
+
+    #[test]
+    fn steady_requests_are_told_now_and_then() {
+        let mut gate = Gate::default();
+        assert!(gate.agent("claude", Some("reading"), false, 0).unwrap(), "new hold");
+        assert!(!gate.agent("claude", Some("reading"), false, 500).unwrap(), "same hold");
+        assert!(gate.agent("claude", Some("cutting"), true, 1_000).unwrap(), "new activity");
+        assert!(!gate.agent("claude", None, false, 5_000).unwrap());
+        assert!(
+            gate.agent("claude", None, false, 11_000).unwrap(),
+            "renewed 10 s past what the app last heard"
+        );
+        assert!(gate.agent("codex", None, false, 11_500).unwrap(), "new agent");
     }
 
     #[test]

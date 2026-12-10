@@ -27,12 +27,13 @@ The AVFoundation backend is the only one for now. An ffmpeg backend would make B
 
 ## Frames for the agent
 
-- One `AVAssetImageGenerator` stays open per source with zero time tolerance, so the frame is exact. It decodes forward from the keyframe before the target.
+- An `AVAssetImageGenerator` with zero time tolerance decodes each frame, so the frame is exact. It decodes forward from the keyframe before the target.
+- Opened files and their generators stay in a pool between requests, so the next frame from the same file skips opening it and loading its tracks. A file unused for 30 s is closed, and one changed on disk is opened again.
 - `maximumSize` is set to the requested width, so the decoder scales while it decodes.
 - The rotation stored in the file is applied, so phone videos come out upright.
 - Frames are written as JPEG at quality 0.8 through ImageIO.
 - Results are cached by source fingerprint, source frame and width. Asking for the same frame again costs one file lookup.
-- A sheet's frames are sorted by source and time before decoding, so frames that share a keyframe interval decode in one pass. Different sources decode in parallel.
+- A sheet's frames are sorted by source and time, then split into up to 4 runs next to each other that decode side by side, each on its own generator. Frames far apart each decode from their own keyframe, so several decoders finish sooner than one. Frames in one run that share a keyframe interval decode in one pass. A request for several frames is split the same way.
 - Sheets are drawn with Core Graphics: tiles in a grid, a 20 px label bar under each tile, and a colored corner tag on any tile covered by a marker.
 
 ## Filmstrips
@@ -57,7 +58,8 @@ The engine reads what is on screen and what is said once per source, on this Mac
 
 - Screen text uses Vision's accurate recognizer on full-size frames. Reading every frame would take an hour for an hour of footage, so the engine reads only where the picture changed: the first frame, then each frame where at least 1% of pixels changed since the last read and the picture is quiet right after, so no frame is caught mid-zoom. A picture that never settles is read every 3 s. A frame's text counts until the next read. Lines Vision is less than 30% sure of are dropped.
 - Speech uses `SpeechAnalyzer` with the on-device model for the Mac's language, with a time for every word. If the model is not installed, the error says to turn on Dictation for that language.
-- Both run as jobs in the background when a project opens, after motion, so the app shows them and `find` answers at once. A command that needs them before they finish waits for the same job instead of starting another.
+- Both run as jobs in the background when a project opens, so the app shows them and `find` answers at once. Motion runs for every source first, then screen text. Speech needs neither, so it runs alongside them.
+- The engine keeps what it read from the cache in memory, with each line of screen text already split into words, so `find`, `text` and `transcript` parse the cache once, not on every request, and look clips up by time. A command that needs them before they finish waits for the same job instead of starting another.
 - The first screen text on a Mac loads Vision's model, which took about a minute once. After that a frame takes about 0.13 s, and a 10-minute screen recording takes under a minute.
 
 ## Playback in the app
@@ -81,6 +83,8 @@ Re-encode. In every other case, or when `--codec` is `h264`, `hevc` or `prores`,
 ## Speed targets
 
 These are acceptance tests. Measure on an M1 MacBook Air with 1080p H.264 and 4K HEVC phone footage. A change that misses one is a bug.
+
+`make bench VIDEO=<recording>` measures the CLI rows on this Mac, with its own engine in a scratch home. Add `EXPORT=--export` to time an export too. `BLADE_TIMING=1` makes the app log its timeline draw times.
 
 | Operation | Target |
 |---|---|

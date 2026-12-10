@@ -2,6 +2,7 @@
 //! the filmstrip jobs that run after an import. The project lock is held only
 //! to read the timeline; decoding and encoding run without it.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -383,19 +384,31 @@ pub fn sheet(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         )));
     }
 
+    // Open notes are placed once, not once per tile.
+    let open: Vec<(Span, &str)> = project
+        .markers
+        .iter()
+        .filter(|m| m.status == MarkerStatus::Open)
+        .filter_map(|m| Some((project.place(m).span()?, m.id.as_str())))
+        .collect();
+    let mut online: HashMap<&str, PathBuf> = HashMap::new();
     let mut tiles = Vec::new();
     for &t in &frames {
         let (s, k, clip) = footage_at(project, t)?;
-        let tag = project
-            .markers
+        let tag = open
             .iter()
-            .find(|m| {
-                m.status == MarkerStatus::Open
-                    && project.place(m).span().is_some_and(|sp| sp.contains(t))
-            })
-            .map(|m| m.id.clone());
+            .find(|(span, _)| span.contains(t))
+            .map(|(_, id)| id.to_string());
+        let path = match online.get(s.id.as_str()) {
+            Some(path) => path.clone(),
+            None => {
+                let path = check_online(s)?;
+                online.insert(&s.id, path.clone());
+                path
+            }
+        };
         tiles.push(SheetTile {
-            path: check_online(s)?,
+            path,
             seconds: seconds(k, fps),
             label: format!("{}  f{t}  {clip}", format_time(t, fps)),
             tag,
