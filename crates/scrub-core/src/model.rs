@@ -112,6 +112,9 @@ pub struct Marker {
     pub last: Option<Anchor>,
     pub text: String,
     pub by: Author,
+    /// The agent's name, like `claude`, when `by` is agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub status: MarkerStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thread: Vec<Reply>,
@@ -125,6 +128,9 @@ pub struct Marker {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     pub by: Author,
+    /// The agent's name, like `claude`, when `by` is agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub text: String,
     /// Unix milliseconds.
     pub at: i64,
@@ -319,6 +325,7 @@ mod tests {
             }),
             text: "cut this".into(),
             by: Author::You,
+            agent: None,
             status: MarkerStatus::Open,
             thread: vec![],
             rev: 0,

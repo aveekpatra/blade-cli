@@ -18,6 +18,9 @@ pub struct Entry {
     /// Unix milliseconds.
     pub at: i64,
     pub by: Author,
+    /// The agent's name, like `claude`, when `by` is agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// Picked by the client, so a resent request is not applied twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<String>,
@@ -134,6 +137,7 @@ mod tests {
             rev,
             at: 1,
             by: Author::Agent,
+            agent: Some("claude".into()),
             op_id: None,
             op: Op::Delete {
                 ranges: vec![Span::new(0, 10)],

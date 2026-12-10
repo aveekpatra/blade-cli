@@ -79,6 +79,7 @@ pub fn send(cli: &Cli) -> Result<Response> {
 
     let mut req = request(1, &cmd, args);
     req.project = cli.project.clone();
+    req.agent = Some(cli.agent.clone());
     req.if_rev = cli.if_rev;
     req.dry_run = cli.dry_run;
     req.op_id = Some(op_id());
@@ -95,6 +96,7 @@ fn request(id: u64, cmd: &str, args: Value) -> Request {
         cmd: cmd.into(),
         project: None,
         by: Author::Agent,
+        agent: None,
         op_id: None,
         if_rev: None,
         dry_run: false,

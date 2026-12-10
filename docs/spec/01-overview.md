@@ -15,12 +15,12 @@ The person and the agent work on the same project at the same time. When the age
 ## A session
 
 1. The person opens Scrub and drags in three videos from their phone.
-2. They scrub through. At the cough at 1:02 they press M and type "cut this". They select 2:10 to 2:40, press Shift-M and type "too slow, keep the best 5 seconds".
+2. They scrub through. At the cough at 1:02 they press M and type "cut this". They press I at 2:10 and O at 2:40, then M, and type "too slow, keep the best 5 seconds".
 3. They tell Claude "clean up the video in Scrub".
 4. Claude runs `scrub markers` and sees both comments with their times.
 5. For the first, it runs `scrub sheet m1 --around 8` and gets one image of 17 consecutive frames with frame numbers under each. It sees where the cough starts and ends and runs `scrub delete f1859..f1893`.
 6. For the second, it runs `scrub sheet m2 --count 16`, picks the jump at 2:21, runs `scrub delete 2:10..2:21 2:26..2:40` and then `scrub done m2 --reply "Kept 2:21 to 2:26, the jump"`.
-7. Claude runs `scrub wait`. It blocks until the person has reviewed the cuts and pressed Hand to agent, or added more comments.
+7. Claude runs `scrub wait`. It blocks until the person has reviewed the cuts and handed it back with Cmd-Return, or added more notes.
 8. When the person is happy, Claude runs `scrub export ~/Desktop/trip.mp4`. All three videos came from the same phone, so the export copies samples without re-encoding and takes a few seconds.
 
 ## In scope

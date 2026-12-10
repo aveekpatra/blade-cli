@@ -7,7 +7,7 @@
 - [x] Time syntax, timeline edits and journal in `scrub-core`, with tests
 - [x] CLI with every command from the spec
 - [x] Engine that answers hello and status, and `not_implemented` for the rest
-- [x] App shell in the LexyOS style with demo data
+- [x] App shell on demo data: picture, timeline, notes, keys
 - [x] `scrub skill` and `scrub skill install`
 
 ## M1: cut
@@ -20,14 +20,14 @@ The smallest version that is worth using.
 - [ ] `frame` and `sheet`
 - [ ] Markers and threads
 - [ ] Copy export, and H.264 export
-- [ ] App: connect to the engine, media column, viewer with playback, timeline with filmstrips, markers pane, keys
+- [ ] App: connect to the engine, picture with playback, timeline with filmstrips, notes, keys
 - [ ] Speed targets measured in a benchmark that runs in CI
 
 ## M2: listen
 
 - [ ] Waveform peaks, waveform in the timeline
 - [ ] `audio` and `silence`
-- [ ] `wait`, `show`, `play`, `say`, Hand to agent
+- [ ] `wait`, `show`, `play`, `say`, and handing back with Cmd-Return
 - [ ] `relink`, offline sources
 - [ ] HEVC and ProRes export, quality presets
 

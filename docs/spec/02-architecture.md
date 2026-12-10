@@ -24,6 +24,10 @@ The CLI, `scrub <command>`, is the same binary. It connects to the engine, sends
 
 The app shows projects and sends the person's edits to the engine. It plays video itself with AVFoundation, because playback has to happen in the process that owns the window.
 
+## Several agents
+
+Several agents can use Scrub at once, each from its own shell, the way several agents can drive ego-browser. Each CLI call names its agent with `SCRUB_AGENT` or `--as`. The engine applies edits one at a time per project, so two agents on one project never corrupt it, and `--if-rev` stops an agent from cutting against a timeline another agent just changed. Agents on different projects do not affect each other at all.
+
 ## Why a separate engine
 
 - The agent can work with no window open.

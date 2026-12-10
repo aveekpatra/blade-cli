@@ -45,6 +45,9 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     pub by: Author,
+    /// The agent's name from `--as` or SCRUB_AGENT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,11 +119,12 @@ mod tests {
 
     #[test]
     fn request_matches_the_spec() {
-        let line = r#"{"id": 7, "cmd": "delete", "project": "trip", "by": "agent", "op_id": "9f2c41d7", "if_rev": 14, "dry_run": false,
+        let line = r#"{"id": 7, "cmd": "delete", "project": "trip", "by": "agent", "agent": "claude", "op_id": "9f2c41d7", "if_rev": 14, "dry_run": false,
             "args": {"ranges": ["0:10..0:12", "m1"]}}"#;
         let request: Request = serde_json::from_str(line).unwrap();
         assert_eq!(request.cmd, "delete");
         assert_eq!(request.by, Author::Agent);
+        assert_eq!(request.agent.as_deref(), Some("claude"));
         assert_eq!(request.if_rev, Some(14));
         assert_eq!(request.args["ranges"][1], "m1");
     }

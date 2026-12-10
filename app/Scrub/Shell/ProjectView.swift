@@ -1,0 +1,115 @@
+import SwiftUI
+
+/// The whole window: picture, time, strip. Every action is a key.
+/// Layout and keys from docs/spec/09-app.md.
+struct ProjectView: View {
+    @State private var store = ProjectStore.shared
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PictureView()
+                .padding(.horizontal, Theme.edge)
+                .padding(.top, 2)
+            timeRow
+            StripView()
+                .frame(height: StripView.height)
+                .padding([.horizontal, .bottom], Theme.edge)
+        }
+        .background(Theme.background)
+        .overlay { if store.showKeys { KeysSheet() } }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onAppear { focused = true }
+        .onChange(of: store.composer) { if store.composer == nil { focused = true } }
+        .modifier(KeyHandling())
+        .task(id: store.rate) { await play() }
+    }
+
+    private var timeRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(store.fps.clock(store.playhead)).font(.mono(12, weight: .medium)).foregroundStyle(Theme.primary)
+            Text(verbatim: "f\(store.playhead)").font(.mono(11)).foregroundStyle(Theme.tertiary)
+            if let selection = store.selection {
+                Text("\(store.fps.clock(selection.lowerBound))..\(store.fps.clock(selection.upperBound))")
+                    .font(.mono(11)).foregroundStyle(Theme.secondary)
+                    .padding(.leading, 12)
+            }
+            Spacer()
+            Text(store.fps.clock(store.project.length)).font(.mono(12)).foregroundStyle(Theme.secondary)
+        }
+        .padding(.horizontal, Theme.edge + 6)
+        .frame(height: 32)
+    }
+
+    /// Demo playback: moves the playhead at the project rate.
+    private func play() async {
+        let tick = Duration.seconds(1 / store.fps.value)
+        while store.rate != 0, !Task.isCancelled {
+            try? await Task.sleep(for: tick)
+            let next = store.playhead + store.rate
+            if next < 0 || next >= store.project.length { store.rate = 0 } else { store.seek(next) }
+        }
+    }
+}
+
+/// Single-letter keys live here, not in menu shortcuts, so they never fire
+/// while a note is being typed. Keyboard actions never animate.
+private struct KeyHandling: ViewModifier {
+    @State private var store = ProjectStore.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onKeyPress(keys: [.space, "j", "k", "l", "i", "o", "x", "m", "b", "d", "[", "]"]) { press in
+                guard store.composer == nil, !store.showKeys else { return .ignored }
+                switch press.key {
+                case .space: store.togglePlay()
+                case "j": store.shuttle(forward: false)
+                case "k": store.rate = 0
+                case "l": store.shuttle(forward: true)
+                case "i": store.markIn()
+                case "o": store.markOut()
+                case "x": store.selectClipUnderPlayhead()
+                case "m": store.rate = 0; store.composer = .note
+                case "d": if let note = store.noteAtPlayhead { store.toggleDone(note) }
+                case "[": store.jumpToNote(forward: false)
+                case "]": store.jumpToNote(forward: true)
+                case "b": break // Cut at the playhead: a request to the engine, from M1.
+                default: return .ignored
+                }
+                return .handled
+            }
+            .onKeyPress(keys: [.leftArrow, .rightArrow]) { press in
+                guard store.composer == nil else { return .ignored }
+                let size = press.modifiers.contains(.shift) ? Int(store.fps.value.rounded()) : 1
+                store.step(press.key == .leftArrow ? -size : size)
+                return .handled
+            }
+            .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                guard store.composer == nil else { return .ignored }
+                store.jumpToCut(forward: press.key == .downArrow)
+                return .handled
+            }
+            .onKeyPress(.return) {
+                guard store.composer == nil, let note = store.noteAtPlayhead else { return .ignored }
+                store.composer = .reply(note.id)
+                return .handled
+            }
+            .onKeyPress(.delete) {
+                guard store.composer == nil else { return .ignored }
+                // Shift-Delete deletes the note; plain Delete removes footage (M1).
+                if NSEvent.modifierFlags.contains(.shift), let note = store.noteAtPlayhead { store.delete(note) }
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                store.escape()
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "?")) { _ in
+                guard store.composer == nil else { return .ignored }
+                store.showKeys.toggle()
+                return .handled
+            }
+    }
+}

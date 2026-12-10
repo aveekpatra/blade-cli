@@ -538,6 +538,7 @@ mod tests {
             last: None,
             text: "cut this".into(),
             by: crate::model::Author::You,
+            agent: None,
             status: MarkerStatus::Open,
             thread: vec![],
             rev: e.project.rev,

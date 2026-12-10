@@ -16,13 +16,14 @@ If the protocol numbers differ, the engine closes the connection. If the client'
 ## Request
 
 ```json
-{"id": 7, "cmd": "delete", "project": "trip", "by": "agent", "op_id": "9f2c41d7", "if_rev": 14, "dry_run": false,
+{"id": 7, "cmd": "delete", "project": "trip", "by": "agent", "agent": "claude", "op_id": "9f2c41d7", "if_rev": 14, "dry_run": false,
  "args": {"ranges": ["0:10..0:12", "m1"]}}
 ```
 
 - `cmd` is the CLI command name. `args` holds the CLI arguments by name. Times stay strings; the engine resolves them against the project.
 - `project` can be left out when one project is open.
 - `by` is `agent` from the CLI and `you` from the app.
+- `agent` is the agent's name from `--as` or `SCRUB_AGENT`. The CLI always sends it.
 - `op_id`, `if_rev` and `dry_run` apply to edits only.
 
 ## Response
@@ -48,7 +49,7 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 | `show` | the agent ran `show` | time and the selected id |
 | `play` | the agent ran `play` | range |
 | `say` | the agent ran `say` | text |
-| `handoff` | the person pressed Hand to agent | their message, if any |
+| `handoff` | the person handed the project back | their message, if any |
 | `recovered` | opening found a torn journal line | what was dropped |
 
 Sending the whole project on every change keeps the app simple. A project with 500 clips and 100 markers is about 80 KB of JSON, which takes well under a millisecond to send over a local socket.

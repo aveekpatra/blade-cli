@@ -99,9 +99,10 @@ A marker is a comment pinned to a frame, or to a stretch of frames.
 | `at` | Source and source frame of the first frame it covers |
 | `last` | For a range, source and source frame of the last frame it covers. Absent for a point. |
 | `text` | The comment |
-| `by` | `you` for the person, `agent` for the agent |
+| `by` | `you` for the person, `agent` for an agent |
+| `agent` | The agent's name, like `claude`, when `by` is `agent` |
 | `status` | `open` or `done` |
-| `thread` | Replies, each with `by`, `text` and a timestamp |
+| `thread` | Replies, each with `by`, `agent`, `text` and a timestamp |
 | `rev` | Project revision when the marker was made |
 
 Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Scrub looks for the clip that contains its source frame.

@@ -8,19 +8,31 @@ struct ScrubApp: App {
     var body: some Scene {
         Settings { SettingsView() }
             .commands {
-                CommandGroup(replacing: .newItem) {}
-                // Single keys (Space, J K L, M, B, arrows) are handled by the
-                // shell with onKeyPress, so they never steal typing from a text field.
+                // Shortcuts with a modifier live here. Single keys are handled by
+                // the window so they never fire while a note is being typed.
+                CommandGroup(replacing: .newItem) {
+                    Button("Add Files...") {}.keyboardShortcut("o")
+                }
+                CommandGroup(replacing: .undoRedo) {
+                    Button("Undo") {}.keyboardShortcut("z")
+                    Button("Redo") {}.keyboardShortcut("z", modifiers: [.command, .shift])
+                }
                 CommandMenu("Timeline") {
-                    Button("Play or Pause") { ProjectStore.shared.isPlaying.toggle() }
-                    Button("Add Marker") { ProjectStore.shared.composerRequests += 1 }
+                    Button("Play or Pause") { ProjectStore.shared.togglePlay() }
+                    Button("Note Here") { ProjectStore.shared.composer = .note }
                     Divider()
-                    Button("Hand to Agent") {}
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(true)
-                    Button("Export") {}
-                        .keyboardShortcut("e", modifiers: .command)
-                        .disabled(true)
+                    Button("Zoom In") { ProjectStore.shared.zoom = min(ProjectStore.shared.zoom * 2, 200) }
+                        .keyboardShortcut("=")
+                    Button("Zoom Out") { ProjectStore.shared.zoom = max(ProjectStore.shared.zoom / 2, 1) }
+                        .keyboardShortcut("-")
+                    Button("Zoom to Fit") { ProjectStore.shared.zoom = 1 }
+                    Divider()
+                    Button("Hand Back to Agent") { ProjectStore.shared.composer = .handoff }
+                        .keyboardShortcut(.return)
+                    Button("Export...") {}.keyboardShortcut("e")
+                }
+                CommandGroup(replacing: .help) {
+                    Button("Keys") { ProjectStore.shared.showKeys.toggle() }
                 }
             }
     }
@@ -35,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EngineClient.shared.start()
         }
         #if DEBUG
+        ProjectStore.shared.applyDebugState()
         DebugSnapshot.scheduleIfRequested()
         #endif
     }

@@ -19,7 +19,7 @@ final class EngineClient {
     @ObservationIgnored private var started = false
 
     /// SCRUB_DEMO=1: no engine, say so.
-    func markDemo() { status = .offline("Demo, engine not started") }
+    func markDemo() { status = .offline("Demo") }
 
     func start() {
         guard !started else { return }

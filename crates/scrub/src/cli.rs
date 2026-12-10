@@ -19,6 +19,16 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub project: Option<String>,
 
+    /// The agent's name, shown in the app next to what it did.
+    #[arg(
+        long = "as",
+        global = true,
+        env = "SCRUB_AGENT",
+        default_value = "agent",
+        value_name = "NAME"
+    )]
+    pub agent: String,
+
     /// Print the engine's full answer as JSON.
     #[arg(long, global = true)]
     pub json: bool,

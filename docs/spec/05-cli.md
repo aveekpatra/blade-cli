@@ -7,6 +7,7 @@ The CLI is a thin client. It turns arguments into one request, sends it to the e
 ## Conventions
 
 - `-p, --project <name or path>` picks the project. If exactly one project is open, it is the default. If several are open and `-p` is missing, the command fails with `ambiguous_project` and lists them. Scrub never guesses which window the person meant.
+- `--as <name>` names the agent making the call, like `claude`. `SCRUB_AGENT` sets it for a whole session. The default is `agent`. The app shows this name next to what the agent did.
 - `--json` prints the engine's full answer as JSON instead of text.
 - Default output is short plain text: one fact per line, aligned columns, absolute paths.
 - Times and ranges follow the syntax in [Model](03-model.md). Anything printed can be pasted back in.
@@ -138,9 +139,9 @@ Exact behavior of each edit is in [Editing](04-editing.md).
 | `scrub show <time or id>` | Moves the app's playhead there and selects the marker or clip. |
 | `scrub play <range>` | Plays the range once in the app. |
 | `scrub say <text>` | Shows a short message in the app's title bar. |
-| `scrub wait [--timeout 30m] [--any]` | Blocks until the person presses Hand to agent. With `--any`, it also returns when the person adds or edits a marker. Prints the person's message, open markers, and what the person changed since the agent's last request. |
+| `scrub wait [--timeout 30m] [--any]` | Blocks until the person hands the project back with Cmd-Return. With `--any`, it also returns when the person adds or edits a marker. Prints the person's message, open markers, and what the person changed since the agent's last request. |
 
-The person can press Hand to agent while the agent is not waiting. The handoff stays pending, shows in `scrub status`, and the next `scrub wait` returns at once.
+The person can hand the project back while the agent is not waiting. The handoff stays pending, shows in `scrub status`, and the next `scrub wait` returns at once.
 
 ## Export
 

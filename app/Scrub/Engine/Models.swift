@@ -94,8 +94,11 @@ struct Anchor: Codable, Equatable, Sendable {
 
 struct Reply: Codable, Equatable, Sendable {
     var by: String
+    var agent: String?
     var text: String
     var at: Int
+
+    var who: String { by == "agent" ? agent ?? "agent" : "You" }
 }
 
 struct Marker: Codable, Identifiable, Equatable, Sendable {
@@ -104,6 +107,7 @@ struct Marker: Codable, Identifiable, Equatable, Sendable {
     var last: Anchor?
     var text: String
     var by: String
+    var agent: String?
     var status: String
     var thread: [Reply]?
     var rev: Int
@@ -111,6 +115,7 @@ struct Marker: Codable, Identifiable, Equatable, Sendable {
 
     var isOpen: Bool { status == "open" }
     var byAgent: Bool { by == "agent" }
+    var who: String { byAgent ? agent ?? "agent" : "You" }
     var replies: [Reply] { thread ?? [] }
 }
 
