@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/scrub-core", "crates/scrub-media", "crates/scrub"]
+members = ["crates/blade-core", "crates/blade-media", "crates/blade"]
 
 [workspace.package]
 version = "0.2.0"
@@ -9,8 +9,8 @@ rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
-scrub-core = { path = "crates/scrub-core" }
-scrub-media = { path = "crates/scrub-media" }
+blade-core = { path = "crates/blade-core" }
+blade-media = { path = "crates/blade-media" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }

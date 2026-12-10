@@ -1,6 +1,6 @@
 # App
 
-Scrub.app is where the person watches and points. The agent does most of the cutting, so the window gives the picture as much room as it can and keeps everything else out of sight until it is needed.
+Blade.app is where the person watches and points. The agent does most of the cutting, so the window gives the picture as much room as it can and keeps everything else out of sight until it is needed.
 
 The app has no editing logic. It draws the project the engine sends, plays it, and turns keys and clicks into requests.
 
@@ -106,11 +106,11 @@ Mouse: click the picture to play or pause. Click or drag in the timeline to move
 
 ## Agents
 
-Several agents can work at once, the way several agents can drive ego-browser. Each CLI call names its agent with `SCRUB_AGENT`, or `--as`, and the default name is `agent`. The window only shows what touches the person:
+Several agents can work at once, the way several agents can drive ego-browser. Each CLI call names its agent with `BLADE_AGENT`, or `--as`, and the default name is `agent`. The window only shows what touches the person:
 
 - The right side of the title bar shows the last thing an agent did, like `claude  cut 2 ranges`, in blue, for 6 seconds.
-- While an agent waits in `scrub wait`, the same spot says `claude is waiting`. Cmd-Return opens a card for an optional message, and Return in it hands the project back.
-- `scrub say` puts its text in that spot. `scrub show` moves the playhead. `scrub play` plays a range.
+- While an agent waits in `blade wait`, the same spot says `claude is waiting`. Cmd-Return opens a card for an optional message, and Return in it hands the project back.
+- `blade say` puts its text in that spot. `blade show` moves the playhead. `blade play` plays a range.
 
 ## Motion
 
@@ -125,20 +125,20 @@ A dragged clip follows the pointer 1:1 from where it was grabbed. On drop it set
 
 ## Empty window
 
-The picture panel says "Drop videos here", and under it, dimmer, `scrub open <files>`.
+The picture panel says "Drop videos here", and under it, dimmer, `blade open <files>`.
 
 ## Talking to the engine
 
-- On launch the app connects to the engine socket, starting `Contents/Helpers/scrub serve` if needed, and subscribes to all projects.
+- On launch the app connects to the engine socket, starting `Contents/Helpers/blade serve` if needed, and subscribes to all projects.
 - Every edit is a request. The app does not change its own copy of the project; it waits for the `state` event. Over a local socket that takes a few milliseconds, below what a person notices.
 - While a clip or an edge is being dragged, the app draws the drag itself and sends one request when the mouse goes up.
 - If the socket closes, the title bar says "Reconnecting" and the app restarts the engine, waiting 100 ms at first and up to 2 s. Playback keeps going from the last composition.
 
 ## First launch
 
-1. Link `~/.local/bin/scrub` to the CLI in the app bundle.
-2. Install the agent skill to `~/.claude/skills/scrub/SKILL.md`.
-3. Create `~/Movies/Scrub`.
+1. Link `~/.local/bin/blade` to the CLI in the app bundle.
+2. Install the agent skill to `~/.claude/skills/blade/SKILL.md`.
+3. Create `~/Movies/Blade`.
 
 Settings has a switch for each, so the person can undo any of them.
 
@@ -146,8 +146,8 @@ Settings has a switch for each, so the person can undo any of them.
 
 Debug builds read these environment variables, like LexyOS:
 
-- `SCRUB_DEMO=1` loads a built-in demo project and skips the engine.
-- `SCRUB_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
-- `SCRUB_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection.
+- `BLADE_DEMO=1` loads a built-in demo project and skips the engine.
+- `BLADE_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
+- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection.
 
 An agent uses these to look at UI changes without clicking through the app.

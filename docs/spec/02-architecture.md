@@ -4,29 +4,29 @@
 
 ```
 +-------------------+          +-------------------+
-|    Scrub.app      |          |   scrub (CLI)     |
+|    Blade.app      |          |   blade (CLI)     |
 |  SwiftUI, AVKit   |          |  agent's shell    |
 +---------+---------+          +---------+---------+
           |     JSON lines over a Unix socket    |
           +------------------+-------------------+
                              |
                    +---------+---------+
-                   |    scrub serve    |
+                   |    blade serve    |
                    |   engine, Rust    |
                    +---------+---------+
                              |
           projects, cache, source media files
 ```
 
-The engine, `scrub serve`, is a background process. It loads projects, applies edits, writes the journal, probes media, renders frames and runs exports. It is the only process that writes to a project.
+The engine, `blade serve`, is a background process. It loads projects, applies edits, writes the journal, probes media, renders frames and runs exports. It is the only process that writes to a project.
 
-The CLI, `scrub <command>`, is the same binary. It connects to the engine, sends one request, prints the answer and exits. If no engine is running, it starts one.
+The CLI, `blade <command>`, is the same binary. It connects to the engine, sends one request, prints the answer and exits. If no engine is running, it starts one.
 
 The app shows projects and sends the person's edits to the engine. It plays video itself with AVFoundation, because playback has to happen in the process that owns the window.
 
 ## Several agents
 
-Several agents can use Scrub at once, each from its own shell, the way several agents can drive ego-browser. Each CLI call names its agent with `SCRUB_AGENT` or `--as`. The engine applies edits one at a time per project, so two agents on one project never corrupt it, and `--if-rev` stops an agent from cutting against a timeline another agent just changed. Agents on different projects do not affect each other at all.
+Several agents can use Blade at once, each from its own shell, the way several agents can drive ego-browser. Each CLI call names its agent with `BLADE_AGENT` or `--as`. The engine applies edits one at a time per project, so two agents on one project never corrupt it, and `--if-rev` stops an agent from cutting against a timeline another agent just changed. Agents on different projects do not affect each other at all.
 
 ## Why a separate engine
 
@@ -39,17 +39,17 @@ Several agents can use Scrub at once, each from its own shell, the way several a
 
 - Rust for the engine and CLI. The CLI starts on every agent call, so startup has to take a few milliseconds. Rust gives that, plus no garbage collector pauses and one binary.
 - SwiftUI and AppKit for the app, in the flat dark style of LexyOS. Electron would cost hundreds of megabytes of RAM and still play video worse than AVPlayer. The Rust UI toolkits (gpui, egui, iced) cannot yet match native text, window materials and AVPlayerLayer on macOS.
-- AVFoundation and VideoToolbox for all media work, called from Rust through the objc2 crates. They use the hardware decoders and encoders on Apple Silicon, and Scrub does not need to bundle ffmpeg. The media code sits behind one Rust trait, so an ffmpeg backend for other systems can be added without touching the rest.
+- AVFoundation and VideoToolbox for all media work, called from Rust through the objc2 crates. They use the hardware decoders and encoders on Apple Silicon, and Blade does not need to bundle ffmpeg. The media code sits behind one Rust trait, so an ffmpeg backend for other systems can be added without touching the rest.
 
 ## Repository
 
 | Path | What |
 |---|---|
-| `crates/scrub-core` | Model, time, edits, journal, protocol types. No media and no platform code. Most tests live here. |
-| `crates/scrub-media` | The `MediaBackend` trait and the AVFoundation backend. |
-| `crates/scrub` | The `scrub` binary: CLI and engine. |
+| `crates/blade-core` | Model, time, edits, journal, protocol types. No media and no platform code. Most tests live here. |
+| `crates/blade-media` | The `MediaBackend` trait and the AVFoundation backend. |
+| `crates/blade` | The `blade` binary: CLI and engine. |
 | `app/` | The macOS app, an XcodeGen project. |
-| `skill/` | The SKILL.md installed for Claude, and the guide that `scrub skill` prints. |
+| `skill/` | The SKILL.md installed for Claude, and the guide that `blade skill` prints. |
 | `docs/spec/` | This spec. |
 
 ## Inside the engine
@@ -63,16 +63,16 @@ Several agents can use Scrub at once, each from its own shell, the way several a
 
 | What | Path |
 |---|---|
-| Engine socket | `~/Library/Application Support/Scrub/engine.sock` |
-| Engine lock | `~/Library/Application Support/Scrub/engine.lock` |
-| Settings | `~/Library/Application Support/Scrub/settings.json` |
-| Projects | `~/Movies/Scrub/<name>.scrub/` |
-| Cache | `~/Library/Caches/Scrub/` |
-| Logs | `~/Library/Logs/Scrub/engine.log` |
-| CLI binary | `Scrub.app/Contents/Helpers/scrub`, linked from `~/.local/bin/scrub` |
-| Agent skill | `~/.claude/skills/scrub/SKILL.md` |
+| Engine socket | `~/Library/Application Support/Blade/engine.sock` |
+| Engine lock | `~/Library/Application Support/Blade/engine.lock` |
+| Settings | `~/Library/Application Support/Blade/settings.json` |
+| Projects | `~/Movies/Blade/<name>.blade/` |
+| Cache | `~/Library/Caches/Blade/` |
+| Logs | `~/Library/Logs/Blade/engine.log` |
+| CLI binary | `Blade.app/Contents/Helpers/blade`, linked from `~/.local/bin/blade` |
+| Agent skill | `~/.claude/skills/blade/SKILL.md` |
 
-The CLI sits in `Contents/Helpers` because `Contents/MacOS/Scrub` and `Contents/MacOS/scrub` are the same file on a case-insensitive disk.
+The CLI sits in `Contents/Helpers` because `Contents/MacOS/Blade` and `Contents/MacOS/blade` are the same file on a case-insensitive disk.
 
 ## Engine lifetime
 
@@ -82,4 +82,4 @@ The CLI sits in `Contents/Helpers` because `Contents/MacOS/Scrub` and `Contents/
 
 ## No sandbox
 
-The app and the engine read video from wherever the person points them, and they talk over a socket in Application Support. The App Sandbox blocks both. Scrub ships outside the App Store, signed, with the hardened runtime on.
+The app and the engine read video from wherever the person points them, and they talk over a socket in Application Support. The App Sandbox blocks both. Blade ships outside the App Store, signed, with the hardened runtime on.

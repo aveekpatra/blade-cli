@@ -2,7 +2,7 @@
 
 ## Project
 
-A project is a folder named `<name>.scrub`. It holds one timeline, the list of source files the project uses, and the markers. Media files are never copied into it.
+A project is a folder named `<name>.blade`. It holds one timeline, the list of source files the project uses, and the markers. Media files are never copied into it.
 
 | Field | Meaning |
 |---|---|
@@ -14,15 +14,15 @@ A project is a folder named `<name>.scrub`. It holds one timeline, the list of s
 | `timeline` | Clips in play order. |
 | `markers` | Points and ranges with comments. |
 
-The frame rate comes from the first video imported. Scrub rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `scrub new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
+The frame rate comes from the first video imported. Blade rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `blade new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
 
 ## Time
 
-Every position and length in Scrub is a whole number of frames at the project rate. Frame 0 is the first frame of the timeline. Nothing in the model holds a fraction of a frame.
+Every position and length in Blade is a whole number of frames at the project rate. Frame 0 is the first frame of the timeline. Nothing in the model holds a fraction of a frame.
 
 A source with a different rate, or a variable rate, is read at the project rate. Source frame k is whatever the file shows at k / fps seconds after its first video frame. Other editors conform footage the same way. A 60 fps clip in a 30 fps project uses every other frame.
 
-Scrub prints times as clock time with milliseconds, `1:02.563` or `1:02:03.250`, and frames as `f1875`. Printed milliseconds are rounded up, so pasting a printed time back in always lands on the same frame.
+Blade prints times as clock time with milliseconds, `1:02.563` or `1:02:03.250`, and frames as `f1875`. Printed milliseconds are rounded up, so pasting a printed time back in always lands on the same frame.
 
 ### Time syntax
 
@@ -46,7 +46,7 @@ SMPTE timecode with a frame field (`00:01:02:12`) is not accepted. At 29.97 fps 
 
 A range is `<time>..<time>`. It is half open, like a slice in code. It includes the frame at the first time and stops before the frame at the second. `f100..f120` is 20 frames.
 
-A marker id is also a range, from where the marker starts to where it ends. A clip id is the whole clip. So `scrub delete c4` and `scrub sheet m2` both work.
+A marker id is also a range, from where the marker starts to where it ends. A clip id is the whole clip. So `blade delete c4` and `blade sheet m2` both work.
 
 ## Ids
 
@@ -105,7 +105,7 @@ A marker is a comment pinned to a frame, or to a stretch of frames.
 | `thread` | Replies, each with `by`, `agent`, `text` and a timestamp |
 | `rev` | Project revision when the marker was made |
 
-Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Scrub looks for the clip that contains its source frame.
+Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Blade looks for the clip that contains its source frame.
 
 - If the frame is on the timeline once, that is where the marker is.
 - If the footage appears more than once because it was copied, the first place is used and the others are listed.

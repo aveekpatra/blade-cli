@@ -4,22 +4,22 @@ test:
 	cargo test --workspace
 
 cli:
-	cargo build --release -p scrub
+	cargo build --release -p blade
 
 app: cli
 	cd app && xcodegen generate
-	xcodebuild -project app/Scrub.xcodeproj -scheme Scrub -configuration Debug -derivedDataPath build build -quiet
+	xcodebuild -project app/Blade.xcodeproj -scheme Blade -configuration Debug -derivedDataPath build build -quiet
 
 run: app
-	open build/Build/Products/Debug/Scrub.app
+	open build/Build/Products/Debug/Blade.app
 
 snapshot: app
-	SCRUB_DEMO=1 SCRUB_SNAPSHOT=$(CURDIR)/build/snapshot.png build/Build/Products/Debug/Scrub.app/Contents/MacOS/Scrub
+	BLADE_DEMO=1 BLADE_SNAPSHOT=$(CURDIR)/build/snapshot.png build/Build/Products/Debug/Blade.app/Contents/MacOS/Blade
 
 install-cli: cli
 	mkdir -p $(HOME)/.local/bin
-	ln -sf $(CURDIR)/target/release/scrub $(HOME)/.local/bin/scrub
+	ln -sf $(CURDIR)/target/release/blade $(HOME)/.local/bin/blade
 
 clean:
 	cargo clean
-	rm -rf build app/Scrub.xcodeproj
+	rm -rf build app/Blade.xcodeproj

@@ -3,7 +3,7 @@
 ## Project folder
 
 ```
-trip.scrub/
+trip.blade/
   project.json     the whole project at some revision
   journal.jsonl    every change since the project was made, one JSON object per line
   exports.jsonl    export jobs: settings, start, end, result
@@ -37,11 +37,11 @@ Each line is one change:
 
 `project.json` is for people to read and for a person to rescue a project by hand if the journal is ever lost. The engine does not need it to open a project, and rewrites it from the journal.
 
-Undo history and older revisions come from the journal, so `scrub undo` and `scrub restore` work after a restart.
+Undo history and older revisions come from the journal, so `blade undo` and `blade restore` work after a restart.
 
 ## Lock
 
-The lock is an `flock` on `trip.scrub/lock`. The kernel releases it when the engine dies, so a crash never leaves a stale lock behind.
+The lock is an `flock` on `trip.blade/lock`. The kernel releases it when the engine dies, so a crash never leaves a stale lock behind.
 
 ## When something crashes
 
@@ -55,10 +55,10 @@ The lock is an `flock` on `trip.scrub/lock`. The kernel releases it when the eng
 
 ## Source files
 
-- Scrub never writes to a source file.
-- When a project opens, and on every `scrub status` and `scrub sources`, Scrub checks each source's size and modification time. Only if those changed does it hash the file again. A file with a different hash is `changed`.
-- A missing file is looked for before it is called offline. Scrub reads up to three folders deep under the folder that holds the project and under the folder the file was in, at most 5,000 entries each, skipping hidden files and other projects. A file with the same size and hash, under any name, is the same file. Scrub relinks it with a journal entry by `scrub`, so `scrub log` shows it and undo history is untouched. This covers the usual case: the project and its footage moved together into a new folder.
-- A file that is not found makes its source `offline`. Its clips stay on the timeline and show as red bars in the app. `scrub status` names it with the fix. Asking for a frame from it fails with `source_offline`. `scrub relink s2 <path>` fixes it after checking the fingerprint, and `--force` skips the check.
+- Blade never writes to a source file.
+- When a project opens, and on every `blade status` and `blade sources`, Blade checks each source's size and modification time. Only if those changed does it hash the file again. A file with a different hash is `changed`.
+- A missing file is looked for before it is called offline. Blade reads up to three folders deep under the folder that holds the project and under the folder the file was in, at most 5,000 entries each, skipping hidden files and other projects. A file with the same size and hash, under any name, is the same file. Blade relinks it with a journal entry by `blade`, so `blade log` shows it and undo history is untouched. This covers the usual case: the project and its footage moved together into a new folder.
+- A file that is not found makes its source `offline`. Its clips stay on the timeline and show as red bars in the app. `blade status` names it with the fix. Asking for a frame from it fails with `source_offline`. `blade relink s2 <path>` fixes it after checking the fingerprint, and `--force` skips the check.
 
 ## Exports
 
@@ -66,8 +66,8 @@ An export writes `<file>.partial` and renames it when done. It does not replace 
 
 ## Cache
 
-Everything in `~/Library/Caches/Scrub` can be deleted at any time. It holds frame indexes, filmstrips, waveform peaks and rendered frames, keyed by source fingerprint, so two projects that use the same file share them. The engine keeps the cache under 5 GB by deleting the least recently used files. Frames rendered for the agent are deleted after 24 hours.
+Everything in `~/Library/Caches/Blade` can be deleted at any time. It holds frame indexes, filmstrips, waveform peaks and rendered frames, keyed by source fingerprint, so two projects that use the same file share them. The engine keeps the cache under 5 GB by deleting the least recently used files. Frames rendered for the agent are deleted after 24 hours.
 
 ## Settings
 
-`~/Library/Application Support/Scrub/settings.json` holds defaults: projects folder, frame and sheet widths, export codec and quality, whether to install the skill. The app edits it, the engine reads it, and a missing or broken file means defaults.
+`~/Library/Application Support/Blade/settings.json` holds defaults: projects folder, frame and sheet widths, export codec and quality, whether to install the skill. The app edits it, the engine reads it, and a missing or broken file means defaults.

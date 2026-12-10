@@ -3,12 +3,12 @@
 ## M0: spec and skeleton
 
 - [x] Spec
-- [x] Cargo workspace: `scrub-core`, `scrub-media`, `scrub`
-- [x] Time syntax, timeline edits and journal in `scrub-core`, with tests
+- [x] Cargo workspace: `blade-core`, `blade-media`, `blade`
+- [x] Time syntax, timeline edits and journal in `blade-core`, with tests
 - [x] CLI with every command from the spec
 - [x] Engine that answers hello and status, and `not_implemented` for the rest
 - [x] App shell on demo data: picture, timeline, notes, keys
-- [x] `scrub skill` and `scrub skill install`
+- [x] `blade skill` and `blade skill install`
 
 ## M1: cut
 
@@ -34,12 +34,12 @@ The smallest version that is worth using.
 
 ## M3: find
 
-- [x] Shot change detection, `scrub scenes`
+- [x] Shot change detection, `blade scenes`
 - [x] `motion` and `still`, so screen recordings can be cut without sound
 - [x] `sheet --scenes`, a storyboard in one command
 - [ ] On-device transcript with word times, using Apple's `SpeechAnalyzer`. No model to bundle, nothing leaves the Mac.
 - [ ] On-screen text with the Vision framework, read once per screen that `scenes` finds, so a screen recording can be searched like a transcript
-- [ ] `scrub transcript` and `scrub find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
+- [ ] `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
 - [ ] Frame-exact copy export without edit lists, by re-encoding only the frames around each cut
 
 ## Later, maybe

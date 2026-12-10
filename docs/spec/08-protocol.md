@@ -1,6 +1,6 @@
 # Protocol
 
-The engine listens on a Unix socket at `~/Library/Application Support/Scrub/engine.sock`. Messages are JSON objects, one per line, in UTF-8. One connection can carry many requests. Each response carries its request's id, and responses can arrive out of order when a request waits on media.
+The engine listens on a Unix socket at `~/Library/Application Support/Blade/engine.sock`. Messages are JSON objects, one per line, in UTF-8. One connection can carry many requests. Each response carries its request's id, and responses can arrive out of order when a request waits on media.
 
 ## Hello
 
@@ -23,7 +23,7 @@ If the protocol numbers differ, the engine closes the connection. If the client'
 - `cmd` is the CLI command name. `args` holds the CLI arguments by name. Times stay strings; the engine resolves them against the project.
 - `project` can be left out when one project is open.
 - `by` is `agent` from the CLI and `you` from the app.
-- `agent` is the agent's name from `--as` or `SCRUB_AGENT`. The CLI always sends it.
+- `agent` is the agent's name from `--as` or `BLADE_AGENT`. The CLI always sends it.
 - `op_id`, `if_rev` and `dry_run` apply to edits only.
 
 ## Response
@@ -33,7 +33,7 @@ If the protocol numbers differ, the engine closes the connection. If the client'
 ```
 
 ```json
-{"id": 7, "ok": false, "error": {"code": "rev_conflict", "message": "project is at rev 16, not 14", "hint": "run: scrub log --since 14"}}
+{"id": 7, "ok": false, "error": {"code": "rev_conflict", "message": "project is at rev 16, not 14", "hint": "run: blade log --since 14"}}
 ```
 
 ## Events

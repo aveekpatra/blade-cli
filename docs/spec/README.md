@@ -1,12 +1,12 @@
-# Scrub spec
+# Blade spec
 
-Scrub is a local video cutter for macOS that a person and an agent use together. The person watches, scrubs and leaves comments in a native app. The agent reads the comments and the frames through a CLI and makes the cuts. Both see the same timeline, live.
+Blade is a local video cutter for macOS that a person and an agent use together. The person watches, scrubs and leaves comments in a native app. The agent reads the comments and the frames through a CLI and makes the cuts. Both see the same timeline, live.
 
-These files say what Scrub does and how. Code follows the spec. When the two disagree, fix one of them in the same change.
+These files say what Blade does and how. Code follows the spec. When the two disagree, fix one of them in the same change.
 
 Read them in this order:
 
-1. [Overview](01-overview.md). What Scrub is for and what it will not do.
+1. [Overview](01-overview.md). What Blade is for and what it will not do.
 2. [Architecture](02-architecture.md). The three programs and how they talk.
 3. [Model](03-model.md). Projects, sources, clips, markers, time.
 4. [Editing](04-editing.md). Exactly what each edit does to the timeline.
@@ -15,7 +15,7 @@ Read them in this order:
 7. [Media and performance](07-media.md). Decoding, frames, export, speed targets.
 8. [Protocol](08-protocol.md). Socket messages between the CLI, the app and the engine.
 9. [App](09-app.md). Layout, look, keys.
-10. [Agent skill](10-skill.md). How Claude learns to use Scrub.
+10. [Agent skill](10-skill.md). How Claude learns to use Blade.
 11. [Roadmap](11-roadmap.md). What ships when.
 
 ## Rules that shape everything

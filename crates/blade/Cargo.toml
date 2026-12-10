@@ -1,0 +1,19 @@
+[package]
+name = "blade"
+description = "The blade CLI and engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "blade"
+path = "src/main.rs"
+
+[dependencies]
+blade-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blade-media.workspace = true

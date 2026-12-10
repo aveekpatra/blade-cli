@@ -1,19 +1,19 @@
-# Scrub
+# Blade
 
 A fast, local video cutter for macOS that you and an agent use together.
 
-You watch, scrub and leave comments in the app. The agent reads your comments, looks at frames through the `scrub` CLI, and makes the cuts. You both see the same timeline as it changes.
+You watch, scrub and leave comments in the app. The agent reads your comments, looks at frames through the `blade` CLI, and makes the cuts. You both see the same timeline as it changes.
 
-Scrub cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
+Blade cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
 
 **Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, finds still stretches and screen changes in footage without sound, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
 
 ## How it works
 
 ```
-Scrub.app (SwiftUI) ----+
-                        +-- JSON lines on a Unix socket --> scrub serve (Rust engine)
-scrub CLI (agent) ------+                                        |
+Blade.app (SwiftUI) ----+
+                        +-- JSON lines on a Unix socket --> blade serve (Rust engine)
+blade CLI (agent) ------+                                        |
                                               projects, journal, AVFoundation
 ```
 
@@ -24,14 +24,14 @@ scrub CLI (agent) ------+                                        |
 ## What the agent does with it
 
 ```bash
-scrub markers                          # read your comments
-scrub sheet m1 --around 8              # one image: 17 labeled frames around the marker
-scrub delete f1859..f1893 --if-rev 15  # cut exactly those frames
-scrub done m1 --reply "Cut the cough"
-scrub wait                             # until you hand it back
+blade markers                          # read your comments
+blade sheet m1 --around 8              # one image: 17 labeled frames around the marker
+blade delete f1859..f1893 --if-rev 15  # cut exactly those frames
+blade done m1 --reply "Cut the cough"
+blade wait                             # until you hand it back
 ```
 
-Claude learns the tool from a skill. `scrub skill install` writes `~/.claude/skills/scrub/SKILL.md`, which tells Claude to run `scrub skill` for the guide that matches the installed version.
+Claude learns the tool from a skill. `blade skill install` writes `~/.claude/skills/blade/SKILL.md`, which tells Claude to run `blade skill` for the guide that matches the installed version.
 
 ## Build
 
@@ -39,26 +39,26 @@ Needs macOS 26, Xcode 26, Rust 1.89 or later, and XcodeGen (`brew install xcodeg
 
 ```bash
 make test        # Rust tests
-make cli         # target/release/scrub
-make app         # Scrub.app with the CLI inside, in build/
+make cli         # target/release/blade
+make app         # Blade.app with the CLI inside, in build/
 make snapshot    # PNG of the app with demo data, in build/snapshot.png
 ```
 
 Try the CLI:
 
 ```bash
-cargo run -p scrub -- skill
-cargo run -p scrub -- status
+cargo run -p blade -- skill
+cargo run -p blade -- status
 ```
 
 ## Layout
 
 ```
-crates/scrub-core   model, time syntax, timeline edits, journal, protocol types
-crates/scrub-media  MediaBackend trait and the AVFoundation backend
-crates/scrub        the scrub binary: CLI and engine
+crates/blade-core   model, time syntax, timeline edits, journal, protocol types
+crates/blade-media  MediaBackend trait and the AVFoundation backend
+crates/blade        the blade binary: CLI and engine
 app/                the macOS app (XcodeGen project.yml)
-skill/              SKILL.md for Claude, and the guide `scrub skill` prints
+skill/              SKILL.md for Claude, and the guide `blade skill` prints
 docs/spec/          the spec
 ```
 

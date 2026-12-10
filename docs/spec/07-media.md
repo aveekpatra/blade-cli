@@ -1,10 +1,10 @@
 # Media and performance
 
-On macOS all media work goes through AVFoundation and VideoToolbox, called from Rust through the objc2 crates. Scrub decodes nothing it does not need.
+On macOS all media work goes through AVFoundation and VideoToolbox, called from Rust through the objc2 crates. Blade decodes nothing it does not need.
 
 ## Backend
 
-The engine talks to media through one trait in `scrub-media`:
+The engine talks to media through one trait in `blade-media`:
 
 ```rust
 pub trait MediaBackend: Send + Sync {
@@ -17,7 +17,7 @@ pub trait MediaBackend: Send + Sync {
 }
 ```
 
-The AVFoundation backend is the only one for now. An ffmpeg backend would make Scrub run on Linux and Windows without changes elsewhere.
+The AVFoundation backend is the only one for now. An ffmpeg backend would make Blade run on Linux and Windows without changes elsewhere.
 
 ## Import
 
@@ -41,7 +41,7 @@ One thumbnail per second of source, 90 px high, taken with half a second of tole
 
 ## Waveform peaks
 
-The audio track is decoded once with `AVAssetReader` to 32-bit float and mixed to mono. For every 256 samples the engine stores the minimum and maximum as signed bytes. At 48 kHz that is 188 pairs per second, about 1.3 MB per hour. Zoomed-out views read merged levels of 4x, 16x and 64x that are stored next to it. `scrub audio` and `scrub silence` read the same peaks, so they decode nothing.
+The audio track is decoded once with `AVAssetReader` to 32-bit float and mixed to mono. For every 256 samples the engine stores the minimum and maximum as signed bytes. At 48 kHz that is 188 pairs per second, about 1.3 MB per hour. Zoomed-out views read merged levels of 4x, 16x and 64x that are stored next to it. `blade audio` and `blade silence` read the same peaks, so they decode nothing.
 
 ## Picture changes
 

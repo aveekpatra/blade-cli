@@ -1,0 +1,298 @@
+//! `blade motion`, `blade still` and `blade scenes`: how much the picture
+//! changes, measured per source and laid out along the timeline. Screen
+//! recordings and other footage without useful audio are cut with these
+//! the way talking heads are cut with `silence`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use blade_core::analysis::{self, Level};
+use blade_core::protocol::Request;
+use blade_core::time::{Frame, Span, format_range, format_seconds, format_time, parse_delta};
+use blade_core::{Error, Fps, Result};
+use serde_json::{Value, json};
+
+use crate::commands::{Args, range, source};
+use crate::engine::Engine;
+use crate::media_ops::{check_online, media_error};
+
+/// Seconds between the samples the picture is compared at.
+pub const STEP: f64 = 0.25;
+
+/// Defaults, chosen on screen recordings: a cursor or a few typed letters
+/// stay under 0.5%, a new screen or a zoom is well over 20%.
+const STILL_BELOW: f32 = 0.005;
+const STILL_MIN: f64 = 2.0;
+const SCENES_ABOVE: f32 = 0.2;
+const SCENES_GAP: f64 = 0.75;
+/// Longest wait for the picture to settle after a change, in seconds.
+const SCENES_WAIT: f64 = 2.0;
+
+/// One clip of the range, with what is needed to measure it.
+struct Placed {
+    at: Frame,
+    src_in: Frame,
+    src_out: Frame,
+    path: PathBuf,
+    key: String,
+}
+
+/// The measured levels for the timeline frames in `target` (the whole
+/// timeline when `None`), in time order.
+pub fn levels(
+    engine: &Arc<Engine>,
+    req: &Request,
+    target: Option<&str>,
+) -> Result<(Fps, Span, Vec<Level>)> {
+    let shared = engine.pick(req.project.as_deref())?;
+    let (fps, span, placed) = {
+        let p = shared.lock().unwrap();
+        let project = p.project();
+        let span = match target {
+            Some(text) => range(project, text)?,
+            None => Span::new(0, project.timeline.len()),
+        };
+        let mut placed = Vec::new();
+        for (at, clip) in project.timeline.placed() {
+            if at >= span.end || at + clip.len() <= span.start {
+                continue;
+            }
+            let s = source(project, &clip.source)?;
+            if s.video.is_none() {
+                continue;
+            }
+            placed.push(Placed {
+                at,
+                src_in: clip.src_in,
+                src_out: clip.src_out,
+                path: check_online(s)?,
+                key: s.fingerprint.hash.clone(),
+            });
+        }
+        (project.fps, span, placed)
+    };
+
+    // Measuring can take seconds the first time, so the project is not
+    // locked while it runs.
+    let mut measured: HashMap<String, Arc<Vec<f32>>> = HashMap::new();
+    let mut levels = Vec::new();
+    let mut previous: Option<(&str, Frame)> = None;
+    let frame_at = |seconds: f64| (seconds * fps.as_f64()).round() as Frame;
+    for c in &placed {
+        let changes = match measured.get(&c.key) {
+            Some(found) => found.clone(),
+            None => {
+                let found = Arc::new(measure(engine, &c.path, &c.key)?);
+                measured.insert(c.key.clone(), found.clone());
+                found
+            }
+        };
+        // A clip that carries on from the one before it, as after a split,
+        // is not a cut.
+        let mut cut = previous != Some((c.key.as_str(), c.src_in));
+        previous = Some((c.key.as_str(), c.src_out));
+        let mut i = (c.src_in as f64 / fps.as_f64() / STEP).floor() as usize;
+        loop {
+            let start = frame_at(i as f64 * STEP).max(c.src_in);
+            if start >= c.src_out {
+                break;
+            }
+            let end = frame_at((i + 1) as f64 * STEP).min(c.src_out);
+            let shift = c.at - c.src_in;
+            let piece = Span::new(
+                (start + shift).max(span.start),
+                (end + shift).min(span.end),
+            );
+            if !piece.is_empty() {
+                let value = changes.get(i).or(changes.last()).copied().unwrap_or(0.0);
+                levels.push(Level {
+                    span: piece,
+                    value,
+                    cut,
+                });
+                cut = false;
+            }
+            i += 1;
+        }
+    }
+    Ok((fps, span, levels))
+}
+
+/// Measures every video source of the project in the background, so the
+/// first `still` or `scenes` answers at once. Started when a project opens.
+pub fn warm(engine: &Arc<Engine>, sources: Vec<(PathBuf, String)>) {
+    let engine = Arc::downgrade(engine);
+    std::thread::spawn(move || {
+        for (path, key) in sources {
+            // Stop if the engine is shutting down.
+            let Some(engine) = engine.upgrade() else { return };
+            if path.exists() {
+                let _ = measure(&engine, &path, &key);
+            }
+        }
+    });
+}
+
+/// The source's changes, from the cache or measured now.
+fn measure(engine: &Arc<Engine>, path: &Path, key: &str) -> Result<Vec<f32>> {
+    let file = engine
+        .dirs
+        .cache
+        .join("motion")
+        .join(format!("{key}-{}ms.json", (STEP * 1000.0).round() as u32));
+    if let Some(found) = fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<f32>>(&bytes).ok())
+    {
+        return Ok(found);
+    }
+    let changes = engine.media.motion(path, STEP).map_err(media_error)?;
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let partial = file.with_extension("partial");
+    fs::write(&partial, serde_json::to_vec(&changes).expect("numbers serialize"))?;
+    fs::rename(&partial, &file)?;
+    Ok(changes)
+}
+
+/// `0.5%` or `0.5` (also a percent) as a share, 0..1.
+fn percent(text: &str) -> Result<f32> {
+    let number = text.trim().trim_end_matches('%');
+    match number.parse::<f32>() {
+        Ok(value) if (0.0..=100.0).contains(&value) => Ok(value / 100.0),
+        _ => Err(Error::BadArgs(format!(
+            "`{text}` is not a percent between 0 and 100, like 0.5%"
+        ))),
+    }
+}
+
+fn shown(share: f32) -> String {
+    let value = share * 100.0;
+    if value < 10.0 {
+        format!("{value:.1}%")
+    } else {
+        format!("{value:.0}%")
+    }
+}
+
+fn delta(a: &Args, key: &str, fps: Fps, default: f64) -> Result<Frame> {
+    match a.str(key) {
+        Some(text) => parse_delta(text, fps),
+        None => Ok((default * fps.as_f64()).round() as Frame),
+    }
+}
+
+/// `blade motion [range] [--every 1s]`: the largest change in each step.
+pub fn motion(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
+    let (fps, span, levels) = levels(engine, req, a.str("range"))?;
+    let every = delta(a, "every", fps, 1.0)?.max(1);
+    let mut rows = Vec::new();
+    let mut steps = Vec::new();
+    let mut start = span.start;
+    while start < span.end {
+        let end = (start + every).min(span.end);
+        let peak = levels
+            .iter()
+            .filter(|l| l.span.start < end && l.span.end > start)
+            .map(|l| l.value)
+            .fold(0.0f32, f32::max);
+        let bar = "#".repeat(((peak * 100.0).sqrt() * 4.0).round() as usize);
+        rows.push(format!("{}  {:>5}  {bar}", format_time(start, fps), shown(peak)));
+        steps.push(json!({ "at": start, "change": peak }));
+        start = end;
+    }
+    Ok(json!({ "text": rows.join("\n"), "steps": steps }))
+}
+
+/// `blade still [range] [--below 0.5%] [--min 2s] [--keep 0s] [--ranges]`.
+pub fn still(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
+    let (fps, _, levels) = levels(engine, req, a.str("range"))?;
+    let below = a.str("below").map(percent).transpose()?.unwrap_or(STILL_BELOW);
+    let min = delta(a, "min", fps, STILL_MIN)?;
+    let keep = delta(a, "keep", fps, 0.0)?;
+    let found = analysis::still(&levels, below, min, keep);
+    let ranges: Vec<String> = found.iter().map(|&s| format_range(s, fps)).collect();
+    let total: Frame = found.iter().map(|s| s.len()).sum();
+    let text = if a.bool("ranges") {
+        ranges.join(" ")
+    } else if found.is_empty() {
+        format!(
+            "no still stretches of {} or more below {}",
+            format_seconds(min, fps),
+            shown(below)
+        )
+    } else {
+        let mut lines = vec![format!(
+            "{} still stretches, {}s in all",
+            found.len(),
+            format_seconds(total, fps)
+        )];
+        for (span, text) in found.iter().zip(&ranges) {
+            lines.push(format!("{text}  {}s", format_seconds(span.len(), fps)));
+        }
+        lines.join("\n")
+    };
+    let stretches: Vec<Value> = found
+        .iter()
+        .zip(&ranges)
+        .map(|(s, r)| json!({ "range": r, "start": s.start, "end": s.end }))
+        .collect();
+    Ok(json!({ "text": text, "stretches": stretches, "ranges": ranges.join(" ") }))
+}
+
+/// The project's rate, the range, and each big change with the frame where
+/// the picture has settled after it.
+pub type Scenes = (Fps, Span, Vec<(Frame, analysis::Change)>);
+
+/// The first frame after each big change in the range settles.
+pub fn scene_times(
+    engine: &Arc<Engine>,
+    req: &Request,
+    target: Option<&str>,
+    above: Option<&str>,
+) -> Result<Scenes> {
+    let (fps, span, levels) = levels(engine, req, target)?;
+    let above = above.map(percent).transpose()?.unwrap_or(SCENES_ABOVE);
+    let gap = (SCENES_GAP * fps.as_f64()).round() as Frame;
+    let wait = (SCENES_WAIT * fps.as_f64()).round() as Frame;
+    let found = analysis::changes(&levels, above, gap, STILL_BELOW, wait)
+        .into_iter()
+        .map(|c| (c.settled.min(span.end - 1), c))
+        .collect();
+    Ok((fps, span, found))
+}
+
+/// `blade scenes [range] [--above 20%] [--times]`.
+pub fn scenes(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
+    let (fps, _, found) = scene_times(engine, req, a.str("range"), a.str("above"))?;
+    let times: Vec<String> = found.iter().map(|(t, _)| format_time(*t, fps)).collect();
+    let text = if a.bool("times") {
+        times.join(" ")
+    } else if found.is_empty() {
+        "no big changes".to_string()
+    } else {
+        let mut lines = vec![format!(
+            "{} changes. Each time is the first frame after the picture settles.",
+            found.len()
+        )];
+        for ((_, change), at) in found.iter().zip(&times) {
+            lines.push(format!(
+                "{at}  {:>4}  changing {}",
+                shown(change.peak),
+                format_range(change.span, fps)
+            ));
+        }
+        lines.join("\n")
+    };
+    let changes: Vec<Value> = found
+        .iter()
+        .zip(&times)
+        .map(|((t, c), at)| {
+            json!({ "at": at, "frame": t, "peak": c.peak, "changing": format_range(c.span, fps) })
+        })
+        .collect();
+    Ok(json!({ "text": text, "changes": changes, "times": times.join(" ") }))
+}

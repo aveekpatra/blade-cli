@@ -1,13 +1,13 @@
 # CLI
 
-`scrub <command> [arguments] [options]`
+`blade <command> [arguments] [options]`
 
 The CLI is a thin client. It turns arguments into one request, sends it to the engine, prints the answer and exits. It does not parse times; the engine does, because only the engine knows the frame rate, the clips and the markers.
 
 ## Conventions
 
-- `-p, --project <name or path>` picks the project. If exactly one project is open, it is the default. If several are open and `-p` is missing, the command fails with `ambiguous_project` and lists them. Scrub never guesses which window the person meant.
-- `--as <name>` names the agent making the call, like `claude`. `SCRUB_AGENT` sets it for a whole session. The default is `agent`. The app shows this name next to what the agent did.
+- `-p, --project <name or path>` picks the project. If exactly one project is open, it is the default. If several are open and `-p` is missing, the command fails with `ambiguous_project` and lists them. Blade never guesses which window the person meant.
+- `--as <name>` names the agent making the call, like `claude`. `BLADE_AGENT` sets it for a whole session. The default is `agent`. The app shows this name next to what the agent did.
 - `--json` prints the engine's full answer as JSON instead of text.
 - Default output is short plain text: one fact per line, aligned columns, absolute paths.
 - Times and ranges follow the syntax in [Model](03-model.md). Anything printed can be pasted back in.
@@ -30,25 +30,25 @@ The CLI is a thin client. It turns arguments into one request, sends it to the e
 
 | Command | What it does |
 |---|---|
-| `scrub skill` | Prints the agent guide for this version. |
-| `scrub skill install` | Writes `~/.claude/skills/scrub/SKILL.md`. `scrub skill uninstall` removes it. |
-| `scrub doctor` | Checks the engine, the CLI link, the skill, the app version and free cache space. Prints one line per check. |
-| `scrub version` | CLI and engine versions. |
-| `scrub serve` | Runs the engine in the foreground. The CLI and the app start it on their own, so this is for debugging. |
+| `blade skill` | Prints the agent guide for this version. |
+| `blade skill install` | Writes `~/.claude/skills/blade/SKILL.md`. `blade skill uninstall` removes it. |
+| `blade doctor` | Checks the engine, the CLI link, the skill, the app version and free cache space. Prints one line per check. |
+| `blade version` | CLI and engine versions. |
+| `blade serve` | Runs the engine in the foreground. The CLI and the app start it on their own, so this is for debugging. |
 
 ## Projects
 
 | Command | What it does |
 |---|---|
-| `scrub new <name> [--fps 30] [--size 1920x1080] [--dir <path>]` | Creates and opens an empty project in `~/Movies/Scrub`, or in `--dir`. |
-| `scrub open <project or files>...` | Opens a `.scrub` folder. Given media files instead, it creates a project named after the first file, imports all of them and appends them in order. If the app is running, it opens a window too. |
-| `scrub projects` | Open projects first, then recent ones. |
-| `scrub close` | Closes the project in the engine and its window in the app. |
-| `scrub status` | One-screen summary of the project. |
+| `blade new <name> [--fps 30] [--size 1920x1080] [--dir <path>]` | Creates and opens an empty project in `~/Movies/Blade`, or in `--dir`. |
+| `blade open <project or files>...` | Opens a `.blade` folder. Given media files instead, it creates a project named after the first file, imports all of them and appends them in order. If the app is running, it opens a window too. |
+| `blade projects` | Open projects first, then recent ones. |
+| `blade close` | Closes the project in the engine and its window in the app. |
+| `blade status` | One-screen summary of the project. |
 
 ```
-$ scrub status
-project  trip  /Users/me/Movies/Scrub/trip.scrub
+$ blade status
+project  trip  /Users/me/Movies/Blade/trip.blade
 rev      15  agent: delete 2 ranges, 4s ago
 length   3:17.200  5916 frames, 29.97 fps, 1920x1080
 clips    9 from 3 sources
@@ -61,20 +61,20 @@ jobs     filmstrip s3 62%
 
 | Command | What it does |
 |---|---|
-| `scrub timeline [range]` | Clips in order. Alias `ls`. |
-| `scrub sources` | Imported files: codec, size, rate, length, status. |
-| `scrub frame <time> [--width 960] [--source <id>] [--out <file>]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. |
-| `scrub sheet <range or time> [--count 12 \| --every <time> \| --around <n> \| --scenes] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. With `--scenes`, one tile for the range's first frame and one after each big change, as `scenes` finds them: a storyboard in one command. |
-| `scrub sheet <time> <time>...` | One tile per time. |
-| `scrub audio <range> [--step 0.5s]` | Loudness in dBFS per step, as text. |
-| `scrub silence [range] [--below -40] [--min 0.5s] [--ranges]` | Stretches quieter than `--below` dBFS for at least `--min`. With `--ranges`, prints them on one line, ready for `delete`. |
-| `scrub motion [range] [--every 1s]` | How much the picture changes: the largest change in each step, as a share of pixels, with a bar. |
-| `scrub still [range] [--below 0.5%] [--min 2s] [--keep 0s] [--ranges]` | Stretches where the picture changes less than `--below` for at least `--min`: waits in a screen recording, a shot held too long. `--keep` leaves that much of each stretch, half at each end, so a delete leaves a short pause instead of a jump. With `--ranges`, prints them on one line, ready for `delete`. |
-| `scrub scenes [range] [--above 20%] [--times]` | Big changes of picture: a new screen, a cut, a zoom. Prints the first frame after each one settles. With `--times`, prints the times on one line, ready for `sheet`. |
-| `scrub log [--since <rev>] [--limit 20]` | History: revision, who, when, what. |
+| `blade timeline [range]` | Clips in order. Alias `ls`. |
+| `blade sources` | Imported files: codec, size, rate, length, status. |
+| `blade frame <time> [--width 960] [--source <id>] [--out <file>]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. |
+| `blade sheet <range or time> [--count 12 \| --every <time> \| --around <n> \| --scenes] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. With `--scenes`, one tile for the range's first frame and one after each big change, as `scenes` finds them: a storyboard in one command. |
+| `blade sheet <time> <time>...` | One tile per time. |
+| `blade audio <range> [--step 0.5s]` | Loudness in dBFS per step, as text. |
+| `blade silence [range] [--below -40] [--min 0.5s] [--ranges]` | Stretches quieter than `--below` dBFS for at least `--min`. With `--ranges`, prints them on one line, ready for `delete`. |
+| `blade motion [range] [--every 1s]` | How much the picture changes: the largest change in each step, as a share of pixels, with a bar. |
+| `blade still [range] [--below 0.5%] [--min 2s] [--keep 0s] [--ranges]` | Stretches where the picture changes less than `--below` for at least `--min`: waits in a screen recording, a shot held too long. `--keep` leaves that much of each stretch, half at each end, so a delete leaves a short pause instead of a jump. With `--ranges`, prints them on one line, ready for `delete`. |
+| `blade scenes [range] [--above 20%] [--times]` | Big changes of picture: a new screen, a cut, a zoom. Prints the first frame after each one settles. With `--times`, prints the times on one line, ready for `sheet`. |
+| `blade log [--since <rev>] [--limit 20]` | History: revision, who, when, what. |
 
 ```
-$ scrub timeline
+$ blade timeline
  #  clip  start     end       length   source             source range
  1  c1    0:00.000  0:12.400  12.400   s1 IMG_0412.MOV    0:03.000..0:15.400
  2  c5    0:12.400  0:20.034   7.634   s2 IMG_0413.MOV    0:00.000..0:07.634   muted
@@ -91,7 +91,7 @@ $ scrub timeline
 - `--every <time>` takes a frame at the start of the range and then every `<time>`, like `--every 2s` or `--every 10f`.
 - `--around <n>` takes a single time and shows n frames before it, the frame itself and n frames after: every frame, no gaps. This is the tool for finding the exact frame to cut on.
 
-Each tile has a label bar with its time, frame number and clip id, like `1:02.563  f1875  c4`. A tile on a marker gets a colored tag with the marker id. A sheet holds at most 48 tiles. Beyond that Scrub writes several sheets and prints one path per line.
+Each tile has a label bar with its time, frame number and clip id, like `1:02.563  f1875  c4`. A tile on a marker gets a colored tag with the marker id. A sheet holds at most 48 tiles. Beyond that Blade writes several sheets and prints one path per line.
 
 Default sizes keep images cheap to read: a 960 px frame is about 700 tokens, a 1600 px sheet with 12 tiles about 2,500.
 
@@ -99,16 +99,16 @@ Default sizes keep images cheap to read: a 960 px frame is about 700 tokens, a 1
 
 | Command | What it does |
 |---|---|
-| `scrub markers [--open \| --done \| --all] [--by you \| agent]` | Lists markers. Default `--open`. |
-| `scrub marker <id> [--frames]` | One marker with its whole thread. `--frames` also renders a frame for a point, or a 12-tile sheet for a range, and prints the path. |
-| `scrub mark <time or range> <text>` | Adds a marker from the agent. |
-| `scrub reply <id> <text>` | Adds a reply to the thread. |
-| `scrub done <id>... [--reply <text>]` | Marks markers done, with an optional reply. |
-| `scrub reopen <id>` | Sets a marker back to open. |
-| `scrub unmark <id>` | Deletes a marker and its thread. |
+| `blade markers [--open \| --done \| --all] [--by you \| agent]` | Lists markers. Default `--open`. |
+| `blade marker <id> [--frames]` | One marker with its whole thread. `--frames` also renders a frame for a point, or a 12-tile sheet for a range, and prints the path. |
+| `blade mark <time or range> <text>` | Adds a marker from the agent. |
+| `blade reply <id> <text>` | Adds a reply to the thread. |
+| `blade done <id>... [--reply <text>]` | Marks markers done, with an optional reply. |
+| `blade reopen <id>` | Sets a marker back to open. |
+| `blade unmark <id>` | Deletes a marker and its thread. |
 
 ```
-$ scrub markers --all
+$ blade markers --all
 m1  open  1:02.563                you    cut this
 m2  open  2:10.000..2:40.000      you    too slow, keep the best 5 seconds
 m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
@@ -118,21 +118,21 @@ m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
 
 | Command | What it does |
 |---|---|
-| `scrub add <files>... [--at <time>] [--bin]` | Imports files and appends them to the timeline. `--at` inserts them there. `--bin` only imports. |
-| `scrub split <time>...` | Splits clips at the times. |
-| `scrub delete <range>...` | Removes the ranges and closes the gaps. Alias `rm`. |
-| `scrub keep <range>...` | Removes everything outside the ranges. |
-| `scrub move <range> --to <time>` | Moves footage. |
-| `scrub copy <range> --to <time>` | Copies footage. |
-| `scrub insert <source> [--range <range>] --at <time>` | Places footage from a source. |
-| `scrub trim <clip> [--start <delta>] [--end <delta>]` | Moves a clip's edges. Deltas look like `+12f`, `-0.5s`. |
-| `scrub mute <range>...` | Silences audio. `scrub unmute <range>...` reverses it. |
-| `scrub undo [n]` | Undoes the last n timeline edits, default 1. |
-| `scrub redo [n]` | Redoes them. |
-| `scrub restore <rev>` | Sets the timeline back to how it was at a revision. |
-| `scrub apply [file]` | Applies a JSON batch from a file, or from stdin when no file is given. |
-| `scrub relink <source> <path> [--force]` | Points an offline source at a new path. Checks the fingerprint unless `--force`. |
-| `scrub set [--name <name>] [--size WxH]` | Changes project settings. |
+| `blade add <files>... [--at <time>] [--bin]` | Imports files and appends them to the timeline. `--at` inserts them there. `--bin` only imports. |
+| `blade split <time>...` | Splits clips at the times. |
+| `blade delete <range>...` | Removes the ranges and closes the gaps. Alias `rm`. |
+| `blade keep <range>...` | Removes everything outside the ranges. |
+| `blade move <range> --to <time>` | Moves footage. |
+| `blade copy <range> --to <time>` | Copies footage. |
+| `blade insert <source> [--range <range>] --at <time>` | Places footage from a source. |
+| `blade trim <clip> [--start <delta>] [--end <delta>]` | Moves a clip's edges. Deltas look like `+12f`, `-0.5s`. |
+| `blade mute <range>...` | Silences audio. `blade unmute <range>...` reverses it. |
+| `blade undo [n]` | Undoes the last n timeline edits, default 1. |
+| `blade redo [n]` | Redoes them. |
+| `blade restore <rev>` | Sets the timeline back to how it was at a revision. |
+| `blade apply [file]` | Applies a JSON batch from a file, or from stdin when no file is given. |
+| `blade relink <source> <path> [--force]` | Points an offline source at a new path. Checks the fingerprint unless `--force`. |
+| `blade set [--name <name>] [--size WxH]` | Changes project settings. |
 
 Exact behavior of each edit is in [Editing](04-editing.md).
 
@@ -140,19 +140,19 @@ Exact behavior of each edit is in [Editing](04-editing.md).
 
 | Command | What it does |
 |---|---|
-| `scrub show <time or id>` | Moves the app's playhead there and selects the marker or clip. |
-| `scrub play <range>` | Plays the range once in the app. |
-| `scrub say <text>` | Shows a short message in the app's title bar. |
-| `scrub wait [--timeout 30m] [--any]` | Blocks until the person hands the project back with Cmd-Return. With `--any`, it also returns when the person adds or edits a marker. Prints the person's message, open markers, and what the person changed since the agent's last request. |
+| `blade show <time or id>` | Moves the app's playhead there and selects the marker or clip. |
+| `blade play <range>` | Plays the range once in the app. |
+| `blade say <text>` | Shows a short message in the app's title bar. |
+| `blade wait [--timeout 30m] [--any]` | Blocks until the person hands the project back with Cmd-Return. With `--any`, it also returns when the person adds or edits a marker. Prints the person's message, open markers, and what the person changed since the agent's last request. |
 
-The person can hand the project back while the agent is not waiting. The handoff stays pending, shows in `scrub status`, and the next `scrub wait` returns at once.
+The person can hand the project back while the agent is not waiting. The handoff stays pending, shows in `blade status`, and the next `blade wait` returns at once.
 
 ## Export
 
 | Command | What it does |
 |---|---|
-| `scrub export <file> [--range <range>] [--codec auto \| copy \| h264 \| hevc \| prores] [--quality high \| medium \| small] [--size WxH] [--no-audio] [--force] [--wait]` | Starts an export job and prints its id. `--wait` blocks and prints progress. |
-| `scrub jobs` | Running and recent jobs: exports, filmstrips, waveforms. |
-| `scrub cancel <job>` | Stops a job. A cancelled export leaves no file behind. |
+| `blade export <file> [--range <range>] [--codec auto \| copy \| h264 \| hevc \| prores] [--quality high \| medium \| small] [--size WxH] [--no-audio] [--force] [--wait]` | Starts an export job and prints its id. `--wait` blocks and prints progress. |
+| `blade jobs` | Running and recent jobs: exports, filmstrips, waveforms. |
+| `blade cancel <job>` | Stops a job. A cancelled export leaves no file behind. |
 
 The container comes from the file extension: `.mp4`, `.mov` or `.m4v`. `--codec auto` copies samples when every clip allows it and uses H.264 otherwise. See [Media and performance](07-media.md).

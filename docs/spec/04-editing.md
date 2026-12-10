@@ -14,7 +14,7 @@ Every other edit starts by splitting at the edges of its ranges.
 
 `delete <range>...` removes the frames in each range and closes the gap. Later clips move left.
 
-All ranges refer to the timeline as it was before the command. The agent can pass ranges straight from one `scrub timeline`, `scrub silence` or `scrub still` output without adjusting for its own earlier deletes. Times and ranges never contain spaces, so one argument may hold several, separated by spaces: `scrub delete "$(scrub still --ranges)"` works in zsh, which does not split words. Scrub clamps the ranges to the timeline, sorts them and merges overlaps. Then it splits at every range edge from left to right and removes the clips that fall inside a range.
+All ranges refer to the timeline as it was before the command. The agent can pass ranges straight from one `blade timeline`, `blade silence` or `blade still` output without adjusting for its own earlier deletes. Times and ranges never contain spaces, so one argument may hold several, separated by spaces: `blade delete "$(blade still --ranges)"` works in zsh, which does not split words. Blade clamps the ranges to the timeline, sorts them and merges overlaps. Then it splits at every range edge from left to right and removes the clips that fall inside a range.
 
 Example. The timeline is c1 s1 0..300. `delete f100..f150 f200..f220` first splits it into c1 0..100, c2 100..150, c3 150..200, c4 200..220 and c5 220..300, then removes c2 and c4:
 
@@ -65,13 +65,13 @@ Later clips move to make room or close up. The clip must keep at least one frame
 
 Undo steps back through timeline edits: split, delete, keep, move, copy, insert, trim, mute, the timeline part of `add`, and batches. It does not touch markers or the list of sources. Undoing a cut never deletes the person's comment about it. Markers have their own delete.
 
-Undo and redo are changes too. `undo` adds a journal entry that sets the timeline back to what it was before the last edit. Nothing is removed from the journal, so any past revision can be brought back with `scrub restore <rev>`, which is itself an undoable edit.
+Undo and redo are changes too. `undo` adds a journal entry that sets the timeline back to what it was before the last edit. Nothing is removed from the journal, so any past revision can be brought back with `blade restore <rev>`, which is itself an undoable edit.
 
-The person and the agent share one undo history. Cmd-Z in the app can undo the agent's last edit, and `scrub undo` can undo the person's. `scrub log` shows who did what.
+The person and the agent share one undo history. Cmd-Z in the app can undo the agent's last edit, and `blade undo` can undo the person's. `blade log` shows who did what.
 
 ## Batches
 
-`scrub apply` takes a JSON list of edits and applies them as one change: one revision, one undo step. If any edit fails, none are applied. Inside a batch, each edit sees the result of the ones before it.
+`blade apply` takes a JSON list of edits and applies them as one change: one revision, one undo step. If any edit fails, none are applied. Inside a batch, each edit sees the result of the ones before it.
 
 ```json
 [

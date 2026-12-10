@@ -7,7 +7,7 @@ on:
 
 jobs:
   rust:
-    # scrub-core has no platform code, so the tests run on cheap Linux runners.
+    # blade-core has no platform code, so the tests run on cheap Linux runners.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
