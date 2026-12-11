@@ -8,6 +8,7 @@ use blade_core::edit::{Editor, Op};
 use blade_core::model::{Author, Marker, MarkerStatus, Project, Reply, Size, Source};
 use blade_core::protocol::{Request, Response};
 use blade_core::time::{Anchors, Frame, Span, format_time, parse_delta, parse_range, parse_time};
+use blade_core::timeline::parse_speed;
 use blade_core::{Error, Fps, Result};
 use serde_json::{Value, json};
 
@@ -95,7 +96,7 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "done" | "reopen" | "unmark" => marker_status(engine, req, &a),
         "add" => media_ops::add(engine, req, &a),
         "split" | "delete" | "rm" | "keep" | "move" | "copy" | "insert" | "trim" | "mute"
-        | "unmute" => {
+        | "unmute" | "speed" => {
             let shared = engine.pick(req.project.as_deref())?;
             commit(engine, req, &shared, |p| build_edit(&req.cmd, &a, p))
         }
@@ -341,6 +342,7 @@ fn editing(cmd: &str) -> Option<&'static str> {
         "move" | "copy" => "moving clips",
         "trim" => "trimming",
         "mute" | "unmute" => "changing the sound",
+        "speed" => "changing speed",
         "undo" | "redo" | "restore" => "undoing",
         "apply" => "editing",
         "add" | "insert" => "adding footage",
@@ -541,6 +543,14 @@ fn build_edit(cmd: &str, a: &Args, p: &Project) -> Result<Op> {
         "unmute" => Op::Mute {
             ranges: spans("ranges")?,
             muted: false,
+        },
+        "speed" => Op::Speed {
+            speed: match a.0.get("speed") {
+                Some(Value::String(text)) => parse_speed(text)?,
+                Some(Value::Number(n)) => parse_speed(&n.to_string())?,
+                _ => return Err(Error::BadArgs("`speed` needs a speed, like 2x".into())),
+            },
+            ranges: spans("ranges")?,
         },
         other => {
             return Err(Error::BadArgs(format!(

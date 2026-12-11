@@ -3,6 +3,7 @@
 
 use blade_core::model::{Author, Marker, MarkerStatus, Placement, Project, SourceStatus};
 use blade_core::time::{Fps, Span, format_range, format_seconds, format_time};
+use blade_core::timeline::format_speed;
 
 use crate::project::{LogEntry, now_ms};
 
@@ -175,11 +176,14 @@ pub fn timeline(project: &Project, within: Option<Span>) -> String {
             format_seconds(clip.len(), fps),
             format!("{} {name}", clip.source),
             format_range(Span::new(clip.src_in, clip.src_out), fps),
-            if clip.muted {
-                "muted".into()
-            } else {
-                String::new()
-            },
+            [
+                clip.length.map(|_| format_speed(clip.speed())),
+                clip.muted.then(|| "muted".to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  "),
         ]);
     }
     if rows.len() == 1 {

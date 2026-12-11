@@ -55,7 +55,7 @@ fn footage_at(p: &Project, t: Frame) -> Result<(&Source, Frame, String)> {
     let clip = &p.timeline.clips[i];
     Ok((
         source(p, &clip.source)?,
-        clip.src_in + offset,
+        clip.source_at(offset),
         clip.id.clone(),
     ))
 }
@@ -566,11 +566,19 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
                 continue;
             }
             let s = source(project, &clip.source)?;
+            // The source frames under from..to. At another speed the piece
+            // is stretched to its length on the timeline.
+            let src_end = if to == start + clip.len() {
+                clip.src_out
+            } else {
+                clip.source_at(to - start)
+            };
             pieces.push(ExportPiece {
                 path: check_online(s)?,
-                start: seconds(clip.src_in + from - start, fps),
-                end: seconds(clip.src_in + to - start, fps),
+                start: seconds(clip.source_at(from - start), fps),
+                end: seconds(src_end, fps),
                 muted: clip.muted,
+                duration: seconds(to - from, fps),
             });
             used.push(s.clone());
         }
@@ -583,7 +591,8 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             Some(s) => s.parse::<Size>()?,
             None => project.size,
         };
-        let (codec, why) = pick_codec(a.str("codec").unwrap_or("auto"), &used, size)?;
+        let scaled = pieces.iter().any(ExportPiece::is_scaled);
+        let (codec, why) = pick_codec(a.str("codec").unwrap_or("auto"), &used, size, scaled)?;
         let quality = match a.str("quality").unwrap_or("high") {
             "small" => Quality::Small,
             "medium" => Quality::Medium,
@@ -680,8 +689,17 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
 }
 
 /// `auto` copies samples when every clip allows it. Returns the codec and why.
-fn pick_codec(asked: &str, sources: &[Source], size: Size) -> Result<(Codec, String)> {
-    let mismatch = copy_blocker(sources, size);
+fn pick_codec(
+    asked: &str,
+    sources: &[Source],
+    size: Size,
+    scaled: bool,
+) -> Result<(Codec, String)> {
+    let mismatch = if scaled {
+        Some("some clips play at another speed".to_string())
+    } else {
+        copy_blocker(sources, size)
+    };
     match (asked, &mismatch) {
         ("copy", Some(why)) => Err(Error::BadArgs(format!(
             "cannot copy: {why}. Use --codec h264"

@@ -57,6 +57,8 @@ final class Playback {
             }
             frame = min(max(frame, 0), max(length - 1, 0))
             let item = AVPlayerItem(asset: composition)
+            // Sped clips keep their pitch.
+            item.audioTimePitchAlgorithm = .spectral
             // Sought before it is attached, so it starts decoding at the playhead.
             item.seek(to: CompositionBuilder.time(frame, fps), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
             player.replaceCurrentItem(with: item)

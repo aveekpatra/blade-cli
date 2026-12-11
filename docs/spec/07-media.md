@@ -65,7 +65,7 @@ The engine reads what is on screen and what is said once per source, on this Mac
 
 ## Playback in the app
 
-The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
+The app turns the timeline into an `AVMutableComposition`, one `insertTimeRange` per clip, with audio on its own track so muted clips can leave their audio out. A clip at another speed is stretched to its length with `scaleTimeRange`, and the player item stretches its sound with the spectral algorithm, which keeps the pitch. An offline clip, or a muted one with no sound, holds its place as empty time, so the footage after it stays in step with the timeline. An `AVPlayer` plays it into an `AVPlayerLayer`, so decoding and display stay on the hardware path.
 
 The composition is rebuilt when the timeline or the sources change. Each source file's asset, tracks and first video time are loaded once and kept, so a rebuild does no file work; for a few hundred clips it takes about a millisecond. A newer revision cancels a rebuild in progress. The playhead keeps its place in the footage across rebuilds: if the agent deletes something before the playhead, the playhead moves left with the frame it was on. The new item is sought to the playhead before it replaces the old one, and the old one keeps playing until then, so playback runs on through an agent's edit.
 
@@ -76,6 +76,8 @@ Scrubbing seeks with zero tolerance. While one seek is in flight, a newer target
 ## Export
 
 There are two paths.
+
+A clip at another speed goes into the composition with `scaleTimeRange` to its length on the timeline. Its sound is stretched with the spectral algorithm, which keeps the pitch; the stretch leaves a short tail, so the writer ends the file where the timeline ends. Its video always goes through the video composition at the project's frame rate, so a 2x clip drops every other frame instead of writing frames twice as often, and a 0.5x clip holds each frame twice as long. A copy cannot change speed, so `--codec auto` re-encodes when any clip plays at another speed, and `--codec copy` refuses with `bad_args`.
 
 Copy. If every clip's video shares codec, size and frame rate, and every clip's audio shares codec, sample rate and channels, the engine builds the composition and exports it with the passthrough preset. Nothing is decoded or encoded, so the export runs at disk speed. Cuts that fall between keyframes stay frame-exact through edit lists in the output file. QuickTime, Safari, Chrome and VLC honor them. Some old players and a few upload pipelines do not; for those, export with `--codec h264`.
 

@@ -435,6 +435,7 @@ fn two_pieces(clips: &Clips, codec: Codec, name: &str) -> ExportPlan {
         start,
         end,
         muted,
+        duration: end - start,
     };
     ExportPlan {
         pieces: vec![piece(3.0, 4.5, false), piece(0.5, 1.5, true)],
@@ -485,6 +486,30 @@ fn export_h264_two_pieces() {
     check_export(&plan);
     let codecs = ffprobe(&plan.out, "stream=codec_name");
     assert!(codecs.lines().any(|c| c == "h264"), "codecs {codecs:?}");
+}
+
+#[test]
+fn export_h264_at_other_speeds() {
+    let Some(clips) = clips() else { return };
+    let mut plan = two_pieces(clips, Codec::H264, "speed.mp4");
+    // 1.5 s at 2x takes 0.75 s; 1 s at 0.5x takes 2 s.
+    plan.pieces[0].duration = 0.75;
+    plan.pieces[1].duration = 2.0;
+    plan.pieces[1].muted = false;
+    Avf.export(&plan, &|_| true).unwrap();
+    let got = duration(&plan.out);
+    assert!((got - 2.75).abs() <= 1.0 / 30.0 + 1e-3, "export is {got} s, not 2.75");
+    // At most the frame rate: the 2x piece drops every other frame (22 or
+    // 23 of its 45), and the slow piece holds each of its 30 frames longer.
+    let frames: f64 = ffprobe(&plan.out, "stream=nb_frames").lines().next().unwrap().parse().unwrap();
+    assert!((51.0..=54.0).contains(&frames), "{frames} frames");
+    let audio = ffprobe(&plan.out, "stream=codec_type");
+    assert!(audio.lines().any(|c| c == "audio"), "streams {audio:?}");
+
+    // A copy cannot change speed.
+    plan.codec = Codec::Copy;
+    plan.out = clips.dir.join("speed-copy.mp4");
+    assert!(Avf.export(&plan, &|_| true).is_err());
 }
 
 #[test]

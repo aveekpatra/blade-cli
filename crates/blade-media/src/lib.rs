@@ -102,6 +102,16 @@ pub struct ExportPiece {
     pub start: f64,
     pub end: f64,
     pub muted: bool,
+    /// Seconds it takes in the output: `end - start`, or more or less when
+    /// the clip plays at another speed.
+    pub duration: f64,
+}
+
+impl ExportPiece {
+    /// Whether it plays faster or slower than the source.
+    pub fn is_scaled(&self) -> bool {
+        (self.duration - (self.end - self.start)).abs() > 1e-6
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

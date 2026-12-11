@@ -342,6 +342,12 @@ pub enum Command {
         #[arg(required = true)]
         ranges: Vec<String>,
     },
+    /// Play ranges faster or slower: 2x, 0.5x, 150%. 1x is normal speed.
+    Speed {
+        speed: String,
+        #[arg(required = true)]
+        ranges: Vec<String>,
+    },
     /// Undo timeline edits.
     Undo { n: Option<u32> },
     /// Redo timeline edits.

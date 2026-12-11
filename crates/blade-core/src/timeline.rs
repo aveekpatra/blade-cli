@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::time::{Frame, Span};
 use crate::{Error, Result};
 
-/// A piece of one source on the timeline: source frames `in` up to, not including, `out`.
+/// A piece of one source on the timeline: source frames `in` up to, not
+/// including, `out`. At another speed than normal it takes `length` frames
+/// on the timeline instead of `out - in`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clip {
     pub id: String,
@@ -19,10 +21,21 @@ pub struct Clip {
     pub src_out: Frame,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<Frame>,
 }
 
+/// Speeds `speed` accepts: 0.1x to 32x.
+pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.1..=32.0;
+
 impl Clip {
+    /// Frames on the timeline.
     pub fn len(&self) -> Frame {
+        self.length.unwrap_or_else(|| self.src_len())
+    }
+
+    /// Source frames used.
+    pub fn src_len(&self) -> Frame {
         self.src_out - self.src_in
     }
 
@@ -30,9 +43,127 @@ impl Clip {
         self.len() <= 0
     }
 
+    /// Source frames per timeline frame: 2.0 plays twice as fast.
+    pub fn speed(&self) -> f64 {
+        self.src_len() as f64 / self.len() as f64
+    }
+
     /// Whether this clip shows frame `frame` of source `source`.
     pub fn shows(&self, source: &str, frame: Frame) -> bool {
         self.source == source && self.src_in <= frame && frame < self.src_out
+    }
+
+    /// The source frame shown `offset` frames into the clip.
+    pub fn source_at(&self, offset: Frame) -> Frame {
+        match self.length {
+            None => self.src_in + offset,
+            Some(len) => self.src_in + scale(offset, self.src_len(), len),
+        }
+    }
+
+    /// How far into the clip source frame `frame` shows. In a faster clip
+    /// that skips it, the next frame the clip shows, or its last frame.
+    pub fn offset_of(&self, frame: Frame) -> Frame {
+        offset_in(self.src_in, self.src_out, self.length, frame)
+    }
+
+    /// Cuts the clip `t` frames in, keeping the left part and returning the
+    /// right one with id `id`. No frame on the timeline moves: at another
+    /// speed the two parts share the length, and the source splits at the
+    /// frame that shows at `t`.
+    fn split_off(&mut self, t: Frame, id: String) -> Clip {
+        let mut right = self.clone();
+        right.id = id;
+        match self.length {
+            None => {
+                right.src_in += t;
+                self.src_out = right.src_in;
+            }
+            Some(len) => {
+                let at = self.source_at(t);
+                // In slow motion both sides can show the frame at the cut.
+                right.src_in = at.min(self.src_out - 1);
+                self.src_out = at.max(self.src_in + 1);
+                self.length = Some(t);
+                right.length = Some(len - t);
+                self.settle();
+                right.settle();
+            }
+        }
+        right
+    }
+
+    /// Drops `length` when it matches the source frames: normal speed.
+    fn settle(&mut self) {
+        if self.length == Some(self.src_len()) {
+            self.length = None;
+        }
+    }
+}
+
+/// A speed as people write it: `2x`, `0.5x`, `1.33x`.
+pub fn format_speed(speed: f64) -> String {
+    let text = format!("{speed:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text}x")
+}
+
+/// Reads `2x`, `0.5x`, `2`, `150%`.
+pub fn parse_speed(text: &str) -> Result<f64> {
+    let t = text.trim();
+    let value = if let Some(n) = t.strip_suffix('%') {
+        n.trim().parse::<f64>().map(|v| v / 100.0)
+    } else {
+        t.strip_suffix(['x', 'X'])
+            .unwrap_or(t)
+            .trim()
+            .parse::<f64>()
+    };
+    match value {
+        Ok(v) if v.is_finite() && SPEEDS.contains(&v) => Ok(v),
+        Ok(_) => Err(Error::BadArgs(format!(
+            "speed `{text}` is outside {}x to {}x",
+            SPEEDS.start(),
+            SPEEDS.end()
+        ))),
+        Err(_) => Err(Error::BadArgs(format!(
+            "`{text}` is not a speed. Write it like 2x, 0.5x or 150%"
+        ))),
+    }
+}
+
+/// `value * num / den`, rounded down, without overflow. All are positive.
+fn scale(value: Frame, num: Frame, den: Frame) -> Frame {
+    (value as i128 * num as i128 / den as i128) as Frame
+}
+
+/// `Clip::offset_of` for a clip given by its parts.
+fn offset_in(src_in: Frame, src_out: Frame, length: Option<Frame>, frame: Frame) -> Frame {
+    let at = source_to_offset(src_in, src_out, length, frame);
+    match length {
+        None => at,
+        Some(len) => at.min(len - 1),
+    }
+}
+
+/// Where source frame `frame` starts to show, counted from the start of a
+/// clip of source frames `src_in..src_out`, for `src_in <= frame <= src_out`.
+/// `src_out` gives the clip's length, so a span of source frames maps to a
+/// span of the timeline. In a faster clip that skips `frame`, where the next
+/// frame it shows starts.
+pub fn source_to_offset(
+    src_in: Frame,
+    src_out: Frame,
+    length: Option<Frame>,
+    frame: Frame,
+) -> Frame {
+    match length {
+        None => frame - src_in,
+        Some(len) => {
+            let src_len = (src_out - src_in) as i128;
+            let ahead = (frame - src_in) as i128 * len as i128;
+            ((ahead + src_len - 1).div_euclid(src_len)) as Frame
+        }
     }
 }
 
@@ -112,7 +243,7 @@ impl Timeline {
     pub fn positions_of(&self, source: &str, frame: Frame) -> Vec<Frame> {
         self.placed()
             .filter(|(_, clip)| clip.shows(source, frame))
-            .map(|(start, clip)| start + frame - clip.src_in)
+            .map(|(start, clip)| start + clip.offset_of(frame))
             .collect()
     }
 
@@ -120,7 +251,7 @@ impl Timeline {
     pub fn first_position_of(&self, source: &str, frame: Frame) -> Option<Frame> {
         self.placed()
             .find(|(_, clip)| clip.shows(source, frame))
-            .map(|(start, clip)| start + frame - clip.src_in)
+            .map(|(start, clip)| start + clip.offset_of(frame))
     }
 
     /// Splits at the edges of `ranges`, which `normalize` has sorted and
@@ -149,10 +280,7 @@ impl Timeline {
                 if t >= end {
                     break;
                 }
-                let mut right = clip.clone();
-                right.id = ids.next_clip();
-                right.src_in += t - start;
-                clip.src_out = right.src_in;
+                let right = clip.split_off(t - start, ids.next_clip());
                 inside.push(is_inside(start));
                 clips.push(clip);
                 clip = right;
@@ -178,10 +306,7 @@ impl Timeline {
                 return i;
             }
             if t < start + len {
-                let mut right = self.clips[i].clone();
-                right.id = ids.next_clip();
-                right.src_in += t - start;
-                self.clips[i].src_out = right.src_in;
+                let right = self.clips[i].split_off(t - start, ids.next_clip());
                 self.clips.insert(i + 1, right);
                 return i + 1;
             }
@@ -294,12 +419,14 @@ impl Timeline {
             src_in: src.start,
             src_out: src.end,
             muted: false,
+            length: None,
         };
         self.clips.insert(i, clip);
         Ok(id)
     }
 
-    /// Moves a clip's edges within its source. Positive deltas move an edge later.
+    /// Moves a clip's edges within its source. Positive deltas move an edge
+    /// later. A clip at another speed keeps its speed.
     pub fn trim(&mut self, id: &str, start: Frame, end: Frame, source_len: Frame) -> Result<()> {
         let i = self
             .index_of(id)
@@ -324,9 +451,47 @@ impl Timeline {
                 clip.len()
             )));
         }
+        if let Some(len) = clip.length {
+            let ratio = len as f64 / clip.src_len() as f64;
+            let length = ((new_out - new_in) as f64 * ratio).round().max(1.0) as Frame;
+            clip.length = Some(length);
+        }
         clip.src_in = new_in;
         clip.src_out = new_out;
+        clip.settle();
         Ok(())
+    }
+
+    /// Sets the speed of the frames in `ranges`: 2.0 plays twice as fast.
+    /// Each clip inside takes its source frames divided by `speed`, rounded,
+    /// at least one frame. Returns how many clips changed.
+    pub fn set_speed(&mut self, ranges: &[Span], speed: f64, ids: &mut Ids) -> Result<usize> {
+        if !SPEEDS.contains(&speed) {
+            return Err(Error::BadArgs(format!(
+                "speed {speed}x is outside {}x to {}x",
+                SPEEDS.start(),
+                SPEEDS.end()
+            )));
+        }
+        let ranges = normalize(ranges, self.len());
+        if ranges.is_empty() {
+            return Ok(0);
+        }
+        let inside = self.split_at_edges(&ranges, ids);
+        let mut changed = 0;
+        for (clip, inside) in self.clips.iter_mut().zip(inside) {
+            if !inside {
+                continue;
+            }
+            let len = (clip.src_len() as f64 / speed).round().max(1.0) as Frame;
+            let before = clip.length;
+            clip.length = Some(len);
+            clip.settle();
+            if clip.length != before {
+                changed += 1;
+            }
+        }
+        Ok(changed)
     }
 
     /// Sets the muted flag on the frames in `ranges`. Returns how many clips changed.
@@ -388,11 +553,12 @@ pub struct Places<'a> {
     by_source: HashMap<&'a str, Runs>,
 }
 
-/// One source's clips as (in, out, timeline start), sorted by `in`, and the
-/// furthest `out` among each clip and those before it.
+/// One source's clips as (in, out, timeline start, length when not at normal
+/// speed), sorted by `in`, and the furthest `out` among each clip and those
+/// before it.
 #[derive(Default)]
 struct Runs {
-    clips: Vec<(Frame, Frame, Frame)>,
+    clips: Vec<(Frame, Frame, Frame, Option<Frame>)>,
     reach: Vec<Frame>,
 }
 
@@ -404,7 +570,7 @@ impl<'a> Places<'a> {
                 .entry(clip.source.as_str())
                 .or_default()
                 .clips
-                .push((clip.src_in, clip.src_out, start));
+                .push((clip.src_in, clip.src_out, start, clip.length));
         }
         for runs in by_source.values_mut() {
             runs.clips.sort_unstable();
@@ -412,7 +578,7 @@ impl<'a> Places<'a> {
             runs.reach = runs
                 .clips
                 .iter()
-                .map(|&(_, out, _)| {
+                .map(|&(_, out, _, _)| {
                     furthest = furthest.max(out);
                     furthest
                 })
@@ -424,7 +590,7 @@ impl<'a> Places<'a> {
     /// The same as `Timeline::first_position_of`.
     pub fn first(&self, source: &str, frame: Frame) -> Option<Frame> {
         let runs = self.by_source.get(source)?;
-        let mut j = runs.clips.partition_point(|&(src_in, _, _)| src_in <= frame);
+        let mut j = runs.clips.partition_point(|&(src_in, ..)| src_in <= frame);
         let mut best: Option<Frame> = None;
         // Walk back through clips that start at or before `frame`, until no
         // earlier clip reaches it. Footage used once stops after one step.
@@ -433,9 +599,9 @@ impl<'a> Places<'a> {
             if runs.reach[j] <= frame {
                 break;
             }
-            let (src_in, src_out, start) = runs.clips[j];
+            let (src_in, src_out, start, length) = runs.clips[j];
             if frame < src_out {
-                let at = start + frame - src_in;
+                let at = start + offset_in(src_in, src_out, length, frame);
                 best = Some(best.map_or(at, |b| b.min(at)));
             }
         }
@@ -476,6 +642,7 @@ mod tests {
                 src_in,
                 src_out,
                 muted: false,
+                length: None,
             })
             .collect();
         (Timeline { clips }, ids)
@@ -487,12 +654,13 @@ mod tests {
             .iter()
             .map(|c| {
                 format!(
-                    "{} {} {}..{}{}",
+                    "{} {} {}..{}{}{}",
                     c.id,
                     c.source,
                     c.src_in,
                     c.src_out,
-                    if c.muted { " muted" } else { "" }
+                    if c.muted { " muted" } else { "" },
+                    c.length.map(|l| format!(" length {l}")).unwrap_or_default()
                 )
             })
             .collect()
@@ -704,6 +872,10 @@ mod tests {
             let (mut fast, mut fast_ids) = timeline(&parts);
             for clip in fast.clips.iter_mut() {
                 clip.muted = next(3) == 0;
+                if next(3) == 0 {
+                    clip.length = Some(1 + next(60));
+                    clip.settle();
+                }
             }
             let (mut slow, mut slow_ids) = (fast.clone(), fast_ids.clone());
             let len = fast.len();
@@ -728,6 +900,154 @@ mod tests {
             assert_eq!(shape(&fast), shape(&slow), "ranges {ranges:?} on {parts:?}");
             assert_eq!(fast_ids.clip, slow_ids.clip);
         }
+    }
+
+    #[test]
+    fn speed_matches_the_spec_example() {
+        let (mut t, mut ids) = timeline(&[("s1", 0, 300)]);
+        assert_eq!(
+            t.set_speed(&[Span::new(100, 200)], 2.0, &mut ids).unwrap(),
+            1
+        );
+        assert_eq!(
+            shape(&t),
+            ["c1 s1 0..100", "c2 s1 100..200 length 50", "c3 s1 200..300"]
+        );
+        assert_eq!(t.len(), 250);
+        assert_eq!(t.clips[1].speed(), 2.0);
+        // Speed is relative to the footage, and 1x goes back to normal.
+        t.set_speed(&[Span::new(100, 150)], 4.0, &mut ids).unwrap();
+        assert_eq!(t.clips[1].length, Some(25));
+        t.set_speed(&[Span::new(100, 125)], 1.0, &mut ids).unwrap();
+        assert_eq!(t.clips[1].length, None);
+        assert_eq!(t.len(), 300);
+        // Slower, rounding to whole frames, at least one frame.
+        let (mut t, mut ids) = timeline(&[("s1", 0, 100)]);
+        t.set_speed(&[Span::new(0, 100)], 0.5, &mut ids).unwrap();
+        assert_eq!(t.len(), 200);
+        let (mut t, mut ids) = timeline(&[("s1", 0, 100)]);
+        t.set_speed(&[Span::new(0, 100)], 3.0, &mut ids).unwrap();
+        assert_eq!(t.len(), 33);
+        let (mut t, mut ids) = timeline(&[("s1", 0, 3)]);
+        t.set_speed(&[Span::new(0, 3)], 32.0, &mut ids).unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(
+            t.set_speed(&[Span::new(0, 1)], 40.0, &mut ids)
+                .unwrap_err()
+                .code(),
+            "bad_args"
+        );
+    }
+
+    #[test]
+    fn frames_map_through_the_speed() {
+        let fast = Clip {
+            id: "c1".into(),
+            source: "s1".into(),
+            src_in: 100,
+            src_out: 200,
+            muted: false,
+            length: Some(50),
+        };
+        assert_eq!(fast.source_at(0), 100);
+        assert_eq!(fast.source_at(1), 102);
+        assert_eq!(fast.source_at(49), 198);
+        // Frame 103 is skipped at 2x: it shows at the next frame shown.
+        assert_eq!(fast.offset_of(102), 1);
+        assert_eq!(fast.offset_of(103), 2);
+        // The last source frame is skipped too, and stays inside the clip.
+        assert_eq!(fast.offset_of(199), 49);
+        let slow = Clip {
+            length: Some(200),
+            ..fast.clone()
+        };
+        assert_eq!(slow.source_at(0), 100);
+        assert_eq!(slow.source_at(1), 100);
+        assert_eq!(slow.source_at(3), 101);
+        assert_eq!(slow.offset_of(101), 2);
+        for clip in [&fast, &slow] {
+            for k in 0..clip.len() {
+                let shown = clip.source_at(k);
+                assert!((100..200).contains(&shown));
+                // The first place a frame shows is at or before every place.
+                assert!(clip.offset_of(shown) <= k);
+                assert_eq!(clip.source_at(clip.offset_of(shown)), shown);
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_at_another_speed_moves_no_frame() {
+        for (source_frames, length) in [(100, 50), (100, 200), (90, 60), (7, 40), (1, 5)] {
+            for t in 1..length {
+                let (mut tl, mut ids) = timeline(&[("s1", 0, source_frames)]);
+                tl.clips[0].length = Some(length);
+                tl.clips[0].settle();
+                let before = tl.clips[0].clone();
+                tl.split(t, &mut ids);
+                let (left, right) = (&tl.clips[0], &tl.clips[1]);
+                assert_eq!(left.len(), t);
+                assert_eq!(right.len(), length - t);
+                assert_eq!(left.src_in, 0);
+                assert_eq!(right.src_out, source_frames);
+                // Contiguous, or sharing one frame in slow motion.
+                assert!(right.src_in == left.src_out || right.src_in + 1 == left.src_out);
+                assert!(!left.is_empty() && left.src_len() > 0 && right.src_len() > 0);
+                // The frame at the cut is the one that showed there before.
+                assert_eq!(right.source_at(0), before.source_at(t));
+                // Every frame stays within one source frame of where it was.
+                for k in 0..length {
+                    let now = if k < t {
+                        left.source_at(k)
+                    } else {
+                        right.source_at(k - t)
+                    };
+                    assert!(
+                        (now - before.source_at(k)).abs() <= 1,
+                        "{source_frames}/{length} at {t}, frame {k}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trim_keeps_the_speed() {
+        let (mut t, mut ids) = timeline(&[("a", 0, 100)]);
+        t.set_speed(&[Span::new(0, 100)], 2.0, &mut ids).unwrap();
+        t.trim("c1", 10, -10, 100).unwrap();
+        assert_eq!(shape(&t), ["c1 a 10..90 length 40"]);
+    }
+
+    #[test]
+    fn places_follow_the_speed() {
+        let (mut t, mut ids) = timeline(&[("a", 0, 100), ("a", 100, 200)]);
+        t.set_speed(&[Span::new(0, 100)], 2.0, &mut ids).unwrap();
+        t.set_speed(&[Span::new(50, 150)], 0.5, &mut ids).unwrap();
+        let places = Places::new(&t);
+        for frame in 0..200 {
+            assert_eq!(
+                places.first("a", frame),
+                t.first_position_of("a", frame),
+                "frame {frame}"
+            );
+        }
+        assert_eq!(t.first_position_of("a", 51), Some(26));
+        assert_eq!(t.first_position_of("a", 101), Some(52));
+    }
+
+    #[test]
+    fn speeds_read_and_print() {
+        assert_eq!(parse_speed("2x").unwrap(), 2.0);
+        assert_eq!(parse_speed("0.5X").unwrap(), 0.5);
+        assert_eq!(parse_speed("150%").unwrap(), 1.5);
+        assert_eq!(parse_speed("4").unwrap(), 4.0);
+        assert_eq!(parse_speed("fast").unwrap_err().code(), "bad_args");
+        assert_eq!(parse_speed("0x").unwrap_err().code(), "bad_args");
+        assert_eq!(parse_speed("100x").unwrap_err().code(), "bad_args");
+        assert_eq!(format_speed(2.0), "2x");
+        assert_eq!(format_speed(0.5), "0.5x");
+        assert_eq!(format_speed(4.0 / 3.0), "1.33x");
     }
 
     #[test]

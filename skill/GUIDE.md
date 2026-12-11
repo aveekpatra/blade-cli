@@ -99,10 +99,13 @@ blade split 1:02.5                           # cut a clip in two
 blade move c4 --to start                     # reorder
 blade copy 0:05..0:08 --to end
 blade trim c4 --start +12f --end -0.5s       # move a clip's edges
+blade speed 4x "$(blade still --ranges)"     # speed up the waits instead of cutting them
+blade speed 0.5x 1:10..1:14                  # slow down; 1x is normal speed again
 blade add ~/Desktop/b-roll.mov --at c3
 blade undo
 ```
 
+- Speed up a wait when the viewer should see that time passed, like a build or an upload; cut it when they should not. The sound keeps its pitch, but speech past 2x is hard to follow, so mute sped-up stretches whose sound is noise.
 - Put every cut for one decision in one command. All ranges refer to the timeline as it was before the command, so you never adjust for your own earlier cuts.
 - Use `--dry-run` when you are not sure what a range covers. It prints the result without changing anything.
 - Each edit prints the new rev; use it for the next `--if-rev`.

@@ -61,6 +61,7 @@ One window per project.
 | Clip | Its filmstrip. Clips are 2 pt apart, so every cut is visible. Names and ids are not shown. |
 | Selected clip | 1.5 pt white outline |
 | Muted clip | Waveform at 25% |
+| Clip at another speed | Its filmstrip, with the speed, like `2x` or `0.5x`, in a small label at its bottom left when the clip is wide enough |
 | Offline clip | Red at 35%, with the file name |
 | Point note | A 6 pt dot in the notes lane |
 | Range note | A 4 pt bar across its range in the notes lane |
@@ -112,7 +113,7 @@ Markers are called notes in the app. The person thinks "leave a note here", not 
 
 Single-letter keys are handled by the window, not by menu shortcuts, so they never fire while the person types a note.
 
-Mouse: click the picture's play button, or the 5 s buttons beside it. Click the notes lane to leave a note there. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. Pinch to zoom. Drop files anywhere on the window to add them to the end.
+Mouse: click the picture's play button, or the 5 s buttons beside it. Click the notes lane to leave a note there. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. On a clip at another speed the edge follows the pointer and the app turns the distance into source frames by the clip's speed. Pinch to zoom. Drop files anywhere on the window to add them to the end.
 
 ## Agents
 

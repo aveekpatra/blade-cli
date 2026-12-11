@@ -60,6 +60,11 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     if plan.pieces.is_empty() {
         return Err(MediaError::Media("nothing to export".into()));
     }
+    if plan.codec == Codec::Copy && plan.pieces.iter().any(ExportPiece::is_scaled) {
+        return Err(MediaError::Media(
+            "a copy cannot change speed. Export with --codec h264".into(),
+        ));
+    }
     let pieces = merge(&plan.pieces);
     // One Source per file, however many pieces come from it.
     let mut sources: HashMap<PathBuf, Source> = HashMap::new();
@@ -89,18 +94,31 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     run(&session, progress)
 }
 
-/// Joins pieces that carry on from each other: same file, same muting, and
-/// the next one starts where the last one ended. One longer insert decodes
-/// straight through instead of restarting at the cut.
+/// Time scale for stretched pieces: a whole number of units per frame at
+/// every project rate, 23.976 to 60.
+const SCALE_TIMESCALE: f64 = 240_000.0;
+
+/// The pitch-keeping time stretch for sped-up and slowed sound.
+fn spectral() -> Result<&'static objc2_av_foundation::AVAudioTimePitchAlgorithm> {
+    unsafe { objc2_av_foundation::AVAudioTimePitchAlgorithmSpectral }
+        .ok_or_else(|| MediaError::Media("the spectral time stretch is missing".into()))
+}
+
+/// Joins pieces that carry on from each other: same file, same muting, both
+/// at normal speed, and the next one starts where the last one ended. One
+/// longer insert decodes straight through instead of restarting at the cut.
 fn merge(pieces: &[ExportPiece]) -> Vec<ExportPiece> {
     let mut merged: Vec<ExportPiece> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         if let Some(last) = merged.last_mut()
             && last.path == piece.path
             && last.muted == piece.muted
+            && !last.is_scaled()
+            && !piece.is_scaled()
             && (piece.start - last.end).abs() < TOUCHING
         {
             last.end = piece.end;
+            last.duration = last.end - last.start;
             continue;
         }
         merged.push(piece.clone());
@@ -139,8 +157,23 @@ fn build<'a>(
                 .map_err(|e| ns_error(&e))?;
             any_audio = true;
         }
-        let at = unsafe { CMTimeRange::new(cursor, range.duration) };
-        cursor = unsafe { cursor.add(range.duration) };
+        // A piece at another speed is stretched or squeezed to its length
+        // on the timeline, video and sound together.
+        let mut length = range.duration;
+        if piece.is_scaled() {
+            length = unsafe {
+                CMTime::new(
+                    (piece.duration * SCALE_TIMESCALE).round() as i64,
+                    SCALE_TIMESCALE as i32,
+                )
+            };
+            unsafe {
+                composition
+                    .scaleTimeRange_toDuration(CMTimeRange::new(cursor, range.duration), length)
+            };
+        }
+        let at = unsafe { CMTimeRange::new(cursor, length) };
+        cursor = unsafe { cursor.add(length) };
         placed.push(Placed {
             source,
             path: &piece.path,
@@ -194,6 +227,7 @@ fn session(
         let video = video_composition(composition, plan, placed)?;
         unsafe { session.setVideoComposition(Some(&video)) };
     }
+    unsafe { session.setAudioTimePitchAlgorithm(spectral()?) };
     Ok(session)
 }
 
@@ -373,9 +407,15 @@ fn source_rate(plan: &ExportPlan, placed: &[Placed]) -> Result<f64> {
     Ok(rate)
 }
 
-/// Whether any piece needs rotating or scaling. If none does, the reader
-/// hands over decoded frames as they are, which skips a compositing pass.
+/// Whether any piece needs rotating or scaling, or plays at another speed.
+/// If none does, the reader hands over decoded frames as they are, which
+/// skips a compositing pass. A piece at another speed is rendered at the
+/// frame rate, so a 2x piece drops every other frame instead of writing
+/// frames twice as often, and a slow one holds each frame longer.
 fn needs_render(plan: &ExportPlan, placed: &[Placed]) -> Result<bool> {
+    if plan.pieces.iter().any(ExportPiece::is_scaled) {
+        return Ok(true);
+    }
     for place in placed {
         let track = place.source.video(place.path)?;
         let (size, t) = unsafe { (track.naturalSize(), track.preferredTransform()) };
@@ -565,6 +605,10 @@ fn encode(
                 Some(&pcm_settings()),
             )
         };
+        // Sound in a sped-up or slowed piece keeps its pitch.
+        if let Ok(spectral) = spectral() {
+            unsafe { output.setAudioTimePitchAlgorithm(spectral) };
+        }
         Retained::into_super(output)
     });
 
@@ -683,6 +727,11 @@ fn encode(
         return Err(error);
     }
 
+    // Stretching sound for a piece at another speed leaves a short tail past
+    // the end. The output ends where the timeline does.
+    if plan.pieces.iter().any(ExportPiece::is_scaled) {
+        unsafe { writer.endSessionAtSourceTime(composition.duration()) };
+    }
     let (done, finished) = mpsc::channel::<()>();
     let handler = RcBlock::new(move || {
         let _ = done.send(());
@@ -773,7 +822,23 @@ mod tests {
             start,
             end,
             muted,
+            duration: end - start,
         }
+    }
+
+    #[test]
+    fn pieces_at_another_speed_do_not_merge() {
+        let fast = ExportPiece {
+            duration: 1.0,
+            ..piece("a.mp4", 2.0, 4.0, false)
+        };
+        let pieces = [
+            piece("a.mp4", 0.0, 2.0, false),
+            fast.clone(),
+            piece("a.mp4", 4.0, 5.0, false),
+        ];
+        assert_eq!(merge(&pieces).len(), 3);
+        assert!(fast.is_scaled());
     }
 
     #[test]

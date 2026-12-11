@@ -217,7 +217,7 @@ impl Project {
         let clip = &self.timeline.clips[i];
         Some(Anchor {
             source: clip.source.clone(),
-            frame: clip.src_in + offset,
+            frame: clip.source_at(offset),
         })
     }
 
@@ -321,6 +321,7 @@ mod tests {
                 source: "s1".into(),
                 src_in: 0,
                 src_out: 300,
+                length: None,
                 muted: false,
             },
             Clip {
@@ -328,6 +329,7 @@ mod tests {
                 source: "s2".into(),
                 src_in: 0,
                 src_out: 300,
+                length: None,
                 muted: false,
             },
         ];

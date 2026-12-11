@@ -33,6 +33,8 @@ final class ProjectStore {
     var hoverNote: String?
     /// The pointer is over the notes lane, where a click adds a note.
     var hoverInNotes = false
+    /// Where a clip edge being dragged is now, as a timeline frame.
+    var trimEdge: Int?
     /// 1 fits the whole project in the strip.
     var zoom: Double = 1
     var activity: Activity?
@@ -174,10 +176,14 @@ final class ProjectStore {
     /// shows in the title bar and its new cuts flash.
     func apply(_ next: ProjectState) {
         let old = project
-        let anchor = footage(at: playhead, in: index)
+        let anchor = index.footage(at: playhead)
+        // In a slowed clip a source frame shows on several timeline frames;
+        // keep which of them the playhead was on.
+        let phase = anchor.map { playhead - (index.position(of: $0) ?? playhead) } ?? 0
         project = next
         if let anchor, let moved = index.position(of: anchor) {
-            playhead = moved
+            let held = moved + max(phase, 0)
+            playhead = index.footage(at: held) == anchor ? held : moved
         } else {
             playhead = min(playhead, max(index.length - 1, 0))
         }
@@ -209,11 +215,6 @@ final class ProjectStore {
                 withAnimation(.easeOut(duration: 0.2)) { self.jobs.removeAll { $0.id == id } }
             }
         }
-    }
-
-    private func footage(at frame: Int, in index: TimelineIndex) -> Anchor? {
-        guard let (start, clip) = index.clip(at: frame) else { return nil }
-        return Anchor(source: clip.source, frame: clip.srcIn + frame - start)
     }
 
     /// Cut points in `next` that were not in `old`, as timeline frames.
@@ -428,6 +429,13 @@ final class ProjectStore {
         }
     }
 
+    /// A dragged clip edge. `frames` are source frames: the strip turns the
+    /// distance on the timeline into them by the clip's speed.
+    func trim(_ clip: String, start: Bool, by frames: Int) {
+        guard frames != 0, mayEdit() else { return }
+        send("trim", ["clip": clip, start ? "start" : "end": String(format: "%+df", frames)])
+    }
+
     func undo() { if mayEdit() { send("undo") } }
     func redo() { if mayEdit() { send("redo") } }
 
@@ -475,8 +483,8 @@ final class ProjectStore {
 
     private func addLocalNote(_ text: String) {
         let range = selection ?? playhead..<(playhead + 1)
-        guard let first = footage(at: range.lowerBound, in: index),
-              let last = footage(at: range.upperBound - 1, in: index) else { return }
+        guard let first = index.footage(at: range.lowerBound),
+              let last = index.footage(at: range.upperBound - 1) else { return }
         let next = (project.markers.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
         project.markers.append(Marker(id: "m\(next)", at: first, last: range.count > 1 ? last : nil, text: text,
                                       by: "you", agent: nil, status: "open", thread: nil, rev: project.rev, seen: range.lowerBound))
@@ -588,11 +596,13 @@ enum Demo {
             Source(id: "s3", name: "IMG_0415.MOV", path: "/Users/me/Movies/IMG_0415.MOV", frames: 2700, status: "ok"),
         ]
         let timeline = [
-            Clip(id: "c1", source: "s1", srcIn: 90, srcOut: 462, muted: nil),
+            // Slowed to half speed.
+            Clip(id: "c1", source: "s1", srcIn: 90, srcOut: 276, muted: nil, stretched: 372),
             Clip(id: "c5", source: "s2", srcIn: 0, srcOut: 229, muted: true),
             Clip(id: "c3", source: "s1", srcIn: 462, srcOut: 2280, muted: nil),
             Clip(id: "c7", source: "s3", srcIn: 120, srcOut: 1500, muted: nil),
-            Clip(id: "c8", source: "s1", srcIn: 3000, srcOut: 4400, muted: nil),
+            // Twice as fast.
+            Clip(id: "c8", source: "s1", srcIn: 3000, srcOut: 5400, muted: nil, stretched: 1200),
         ]
         let markers = [
             Marker(id: "m1", at: Anchor(source: "s1", frame: 1806), last: nil, text: "cut this",
@@ -619,8 +629,11 @@ enum Demo {
         }
         let timeline = (0..<1000).map { i in
             let start = (i * 7919) % 59_000
-            return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + 30 + (i * 37) % 90,
-                        muted: i % 11 == 0 ? true : nil)
+            let frames = 30 + (i * 37) % 90
+            // A few clips at other speeds: 2x, 0.5x and 1.5x.
+            let stretched: Int? = i % 50 == 7 ? frames / 2 : i % 50 == 23 ? frames * 2 : i % 50 == 41 ? frames * 2 / 3 : nil
+            return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + frames,
+                        muted: i % 11 == 0 ? true : nil, stretched: stretched)
         }
         let markers = (0..<100).map { i in
             let clip = timeline[i * 10 + 3]

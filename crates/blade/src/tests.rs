@@ -327,6 +327,35 @@ fn a_resent_request_is_applied_once() {
 }
 
 #[test]
+fn speed_changes_length_and_undoes() {
+    let rig = Rig::new("speed");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov")] }));
+    let text = rig.ok("speed", json!({ "speed": "2x", "ranges": ["0..4"] }));
+    assert!(text.contains("speed 2x, 1 range, 1 clip changed"), "{text}");
+    assert_eq!(rig.length(), 240);
+    let timeline = rig.ok("timeline", json!({}));
+    assert!(timeline.contains("2x"), "{timeline}");
+
+    // A split inside the faster clip moves nothing.
+    rig.ok("split", json!({ "times": ["1"] }));
+    assert_eq!(rig.length(), 240);
+
+    // In a batch, speed is a number. 2..3 is 30 frames at normal speed.
+    rig.ok(
+        "apply",
+        json!({ "ops": [{ "op": "speed", "speed": 0.5, "ranges": ["2..3"] }] }),
+    );
+    assert_eq!(rig.length(), 270);
+    assert_eq!(
+        rig.code("speed", json!({ "speed": "64x", "ranges": ["0..1"] })),
+        "bad_args"
+    );
+    rig.ok("undo", json!({ "n": 3 }));
+    assert_eq!(rig.length(), 300);
+}
+
+#[test]
 fn undo_redo_and_batches() {
     let rig = Rig::new("undo");
     rig.ok("new", json!({ "name": "trip", "fps": "30" }));

@@ -30,9 +30,10 @@ struct PlayerView: NSViewRepresentable {
 }
 
 /// Turns a timeline into an AVMutableComposition: one insertTimeRange per
-/// clip, audio on its own track so muted clips can leave it out. Each
-/// source's asset, tracks and video start are loaded once and kept, so a
-/// rebuild after an edit does no file work.
+/// clip, audio on its own track so muted clips can leave it out. A clip at
+/// another speed is scaled to its length on the timeline, so composition time
+/// is always timeline frame / fps. Each source's asset, tracks and video
+/// start are loaded once and kept, so a rebuild after an edit does no file work.
 /// See "Playback in the app" in docs/spec/07-media.md.
 @MainActor
 final class CompositionBuilder {
@@ -58,20 +59,40 @@ final class CompositionBuilder {
         media = media.filter { paths.contains($0.key) }
 
         let sources = Dictionary(project.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var cursor = CMTime.zero
+        let fps = project.fps
+        // Timeline frame where the next clip starts. Every clip fills both
+        // tracks for its whole length, with footage or with an empty range,
+        // so each one starts exactly at its frame's time.
+        var frame = 0
         for clip in project.timeline {
             try Task.checkCancellation()
-            guard let source = sources[clip.source], !source.isOffline else { continue }
-            let file = try await load(source.path)
-
-            let range = CMTimeRange(start: Self.time(clip.srcIn, project.fps), end: Self.time(clip.srcOut, project.fps))
+            let cursor = Self.time(frame, fps)
+            let length = Self.time(clip.length, fps)
+            frame += clip.length
+            guard clip.length > 0 else { continue }
+            let range = CMTimeRange(start: Self.time(clip.srcIn, fps), end: Self.time(clip.srcOut, fps))
+            var file: Media?
+            if let source = sources[clip.source], !source.isOffline { file = try await load(source.path) }
+            // An offline clip, or one without footage, holds its place with nothing.
+            guard let file, range.duration > .zero else {
+                video.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: length))
+                audio.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: length))
+                continue
+            }
             if let track = file.video {
                 try video.insertTimeRange(CMTimeRange(start: range.start + file.videoStart, duration: range.duration), of: track, at: cursor)
+            } else {
+                video.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: range.duration))
             }
             if !clip.isMuted, let track = file.audio {
                 try audio.insertTimeRange(range, of: track, at: cursor)
+            } else {
+                audio.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: range.duration))
             }
-            cursor = cursor + range.duration
+            // Faster or slower: stretch both tracks to the clip's length.
+            if clip.isSped {
+                composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: length)
+            }
         }
         return composition
     }

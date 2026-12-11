@@ -61,9 +61,29 @@ Later clips move to make room or close up. The clip must keep at least one frame
 
 `mute <range>...` silences the audio of the frames in the ranges, splitting clips at the edges. `unmute <range>...` turns it back on. Video does not change.
 
+## Speed
+
+`speed <factor> <range>...` makes the frames in the ranges play faster or slower, splitting clips at the range edges. `2x` plays twice as fast and takes half the time; `0.5x` plays at half speed and takes twice as long. Factors go from 0.1x to 32x, and `1x` sets normal speed again. A factor is relative to the footage, not to the clip's current speed: `speed 2x` on a clip at 4x makes it 2x.
+
+A clip's new length is its source frames divided by the factor, rounded to whole frames and at least one frame. Later clips move. The sound keeps its pitch. Ranges refer to the timeline before the command, like delete, so `blade speed 4x "$(blade still --ranges)"` speeds up every wait in one step.
+
+Example. The timeline is c1 s1 0..300. `speed 2x f100..f200` gives:
+
+```
+c1 s1 0..100
+c2 s1 100..200   length 50
+c3 s1 200..300
+```
+
+The result is 250 frames long.
+
+Splitting a clip at another speed splits its source at the source frame that shows at the split. The two parts share the clip's length, so no frame on the timeline moves. In slow motion one source frame shows on several timeline frames, so both parts can hold that frame.
+
+Trim on a clip at another speed moves its edges in source frames, as always, and keeps the speed: the length grows or shrinks by the frames added or dropped, divided by the speed and rounded.
+
 ## Undo, redo and restore
 
-Undo steps back through timeline edits: split, delete, keep, move, copy, insert, trim, mute, the timeline part of `add`, and batches. It does not touch markers or the list of sources. Undoing a cut never deletes the person's comment about it. Markers have their own delete.
+Undo steps back through timeline edits: split, delete, keep, move, copy, insert, trim, mute, speed, the timeline part of `add`, and batches. It does not touch markers or the list of sources. Undoing a cut never deletes the person's comment about it. Markers have their own delete.
 
 Undo and redo are changes too. `undo` adds a journal entry that sets the timeline back to what it was before the last edit. Nothing is removed from the journal, so any past revision can be brought back with `blade restore <rev>`, which is itself an undoable edit.
 
@@ -79,7 +99,8 @@ The person and the agent share one undo history. Cmd-Z in the app can undo the a
 [
   { "op": "delete", "ranges": ["0:00..0:02.5"] },
   { "op": "move", "range": "c7", "to": "start" },
-  { "op": "mute", "ranges": ["1:10..1:12"] }
+  { "op": "mute", "ranges": ["1:10..1:12"] },
+  { "op": "speed", "speed": 4, "ranges": ["2:00..2:40"] }
 ]
 ```
 
@@ -93,7 +114,7 @@ While an agent works, it holds the timeline, the way an agent in ego-browser hol
 - While an agent holds it, the person can watch, play, scrub, select and leave notes, but timeline edits answer `locked`. The app frames the window in blue, says who is working and on what, and offers Take Over (Cmd-.).
 - Taking over gives the hold to the person for 2 minutes after their last edit. Agents can still read, but their edits answer `taken_over` until the person hands back (Cmd-Return) or the hold lapses. An agent that gets `taken_over` stops and asks the person.
 - The hold lives in the engine's memory. A restart frees it. Notes, exports and `status` are never held up.
-- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
+- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `speed`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
 
 ## Safety options
 

@@ -85,7 +85,10 @@ $ blade timeline
  1  c1    0:00.000  0:12.400  12.400   s1 IMG_0412.MOV    0:03.000..0:15.400
  2  c5    0:12.400  0:20.034   7.634   s2 IMG_0413.MOV    0:00.000..0:07.634   muted
  3  c3    0:20.034  0:41.775  21.741   s1 IMG_0412.MOV    0:15.400..0:37.141
+ 4  c9    0:41.775  0:51.775  10.000   s1 IMG_0412.MOV    0:37.141..0:57.141   2x
 ```
+
+A clip at another speed shows it last, like `2x` or `0.5x`.
 
 ### Frames and sheets
 
@@ -133,6 +136,7 @@ m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
 | `blade insert <source> [--range <range>] --at <time>` | Places footage from a source. |
 | `blade trim <clip> [--start <delta>] [--end <delta>]` | Moves a clip's edges. Deltas look like `+12f`, `-0.5s`. |
 | `blade mute <range>...` | Silences audio. `blade unmute <range>...` reverses it. |
+| `blade speed <factor> <range>...` | Plays the frames faster or slower: `2x`, `0.5x`, `150%`, from 0.1x to 32x. `1x` sets normal speed. The sound keeps its pitch. |
 | `blade undo [n]` | Undoes the last n timeline edits, default 1. |
 | `blade redo [n]` | Redoes them. |
 | `blade restore <rev>` | Sets the timeline back to how it was at a revision. |

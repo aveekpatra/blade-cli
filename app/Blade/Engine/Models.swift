@@ -76,15 +76,63 @@ struct Clip: Codable, Identifiable, Equatable, Sendable {
     var srcIn: Int
     var srcOut: Int
     var muted: Bool?
+    /// The JSON `length`: frames on the timeline when the clip plays faster
+    /// or slower than normal. Absent at normal speed.
+    var stretched: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, source, muted
         case srcIn = "in"
         case srcOut = "out"
+        case stretched = "length"
     }
 
-    var length: Int { srcOut - srcIn }
+    /// Source frames the clip uses.
+    var sourceLength: Int { srcOut - srcIn }
+    /// Frames it takes on the timeline.
+    var length: Int { stretched.map { max($0, 0) } ?? sourceLength }
     var isMuted: Bool { muted ?? false }
+
+    /// True when it plays faster or slower than normal.
+    var isSped: Bool { length > 0 && length != sourceLength }
+    /// `(out - in) / length`: 2 plays twice as fast and takes half the time.
+    var speed: Double { isSped ? Double(sourceLength) / Double(length) : 1 }
+
+    /// `2x`, `0.5x`, `1.5x`: at most 2 decimals, no trailing zeros.
+    var speedLabel: String {
+        var text = String(format: "%.2f", speed)
+        while text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text + "x"
+    }
+
+    /// The source frame at timeline frame `k` of the clip, counted from its
+    /// start: `in + floor(k * (out - in) / length)`.
+    func sourceFrame(atOffset k: Int) -> Int {
+        guard isSped else { return srcIn + k }
+        return srcIn + Self.floorDiv(k * sourceLength, length)
+    }
+
+    /// The first offset in the clip that shows source frame `f`:
+    /// `ceil((f - in) * length / (out - in))`. A frame skipped at a higher
+    /// speed gives the next frame the clip shows, kept inside the clip.
+    func offset(ofSource f: Int) -> Int {
+        guard isSped, sourceLength > 0 else { return f - srcIn }
+        let k = -Self.floorDiv(-(f - srcIn) * length, sourceLength)
+        return min(k, length - 1)
+    }
+
+    /// A drag of `frames` on the timeline as source frames, for `trim`,
+    /// which moves edges in source frames.
+    func sourceFrames(forTimeline frames: Int) -> Int {
+        guard isSped else { return frames }
+        return Int((Double(frames) * speed).rounded())
+    }
+
+    private static func floorDiv(_ a: Int, _ b: Int) -> Int {
+        let q = a / b
+        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
+    }
 }
 
 struct Anchor: Codable, Equatable, Sendable {
@@ -223,6 +271,12 @@ struct TimelineIndex: Sendable {
     /// The clip at a position in the timeline, with its start frame.
     func placed(_ i: Int) -> (start: Int, clip: Clip) { (starts[i], timeline[i]) }
 
+    /// The source frame showing at a timeline frame.
+    func footage(at frame: Int) -> Anchor? {
+        guard let (start, clip) = clip(at: frame) else { return nil }
+        return Anchor(source: clip.source, frame: clip.sourceFrame(atOffset: frame - start))
+    }
+
     /// Position of the first clip that ends after `frame`.
     func firstClip(endingAfter frame: Int) -> Int {
         var low = 0, high = starts.count
@@ -259,7 +313,7 @@ struct TimelineIndex: Sendable {
             if anchor.frame < timeline[i].srcOut, i < (best ?? .max) { best = i }
             j -= 1
         }
-        return best.map { starts[$0] + anchor.frame - timeline[$0].srcIn }
+        return best.map { starts[$0] + timeline[$0].offset(ofSource: anchor.frame) }
     }
 
     /// Where a marker is now: start and end (exclusive), or nil when its footage was cut.

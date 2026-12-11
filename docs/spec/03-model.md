@@ -86,8 +86,11 @@ A clip is a piece of one source placed on the timeline.
 | `in` | First source frame used |
 | `out` | One past the last source frame used |
 | `muted` | `true` if its audio is silenced |
+| `length` | Frames it takes on the timeline when it plays faster or slower than normal. Absent at normal speed. |
 
-A clip's length is `out - in`. Its place on the timeline is the sum of the lengths of the clips before it. Positions are never stored, so they cannot drift out of step.
+A clip's length is `length` when it is set, and `out - in` when it is not. Its place on the timeline is the sum of the lengths of the clips before it. Positions are never stored, so they cannot drift out of step.
+
+A clip's speed is `(out - in) / length`. At 2 it plays twice as fast and takes half the time. Frame k of a clip, counted from its start on the timeline, shows source frame `in + floor(k * (out - in) / length)`. At 2x every other source frame shows; at 0.5x each one shows twice.
 
 ## Marker
 
@@ -105,7 +108,7 @@ A marker is a comment pinned to a frame, or to a stretch of frames.
 | `thread` | Replies, each with `by`, `agent`, `text` and a timestamp |
 | `rev` | Project revision when the marker was made |
 
-Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Blade looks for the clip that contains its source frame.
+Markers are pinned to footage, not to timeline positions. If the agent deletes ten seconds before a marker, the marker moves left with its footage. To find a marker on the timeline, Blade looks for the clip that contains its source frame. In a clip that plays faster than normal, a marker on a source frame the clip skips shows at the next frame the clip shows, or at the clip's last frame when the skipped frame is at its end.
 
 - If the frame is on the timeline once, that is where the marker is.
 - If the footage appears more than once because it was copied, the first place is used and the others are listed.

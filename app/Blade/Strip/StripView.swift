@@ -10,6 +10,20 @@ struct StripView: View {
 
     @Environment(ProjectStore.self) private var store
     @State private var zoomAtPinch: Double?
+    /// A drag is under way; `grab` was worked out when it began.
+    @State private var dragging = false
+    @State private var grab: Grab?
+
+    /// A clip edge under the pointer when a drag began in the clips lane.
+    private struct Grab {
+        var clip: Clip
+        var atStart: Bool
+        /// Timeline frame of the edge when the drag began.
+        var edge: Int
+        /// The source's length, which the end may not pass.
+        var sourceFrames: Int
+        var scale: CGFloat
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -35,6 +49,18 @@ struct StripView: View {
             .onChanged { value in
                 let layout = Layout(width: width, store: store)
                 store.rate = 0
+                if !dragging {
+                    dragging = true
+                    grab = edge(near: value.startLocation, layout)
+                }
+                // From a clip's edge the drag trims, and the edge follows the
+                // pointer. Until it moves 3 pt it may still be a click.
+                if let grab {
+                    if abs(value.translation.width) >= 3 {
+                        store.trimEdge = grab.edge + trimDelta(grab, value.translation.width).timeline
+                    }
+                    return
+                }
                 if value.startLocation.y < Lane.clipsTop, let hit = note(near: value.location.x, layout) {
                     store.seek(hit.span.lowerBound)
                 } else {
@@ -45,6 +71,18 @@ struct StripView: View {
                 let layout = Layout(width: width, store: store)
                 let isClick = abs(value.translation.width) < 3
                 let inClips = value.location.y >= Lane.clipsTop && value.location.y < Lane.bottom
+                let grabbed = grab
+                dragging = false
+                grab = nil
+                store.trimEdge = nil
+                if let grabbed {
+                    if !isClick {
+                        store.trim(grabbed.clip.id, start: grabbed.atStart, by: trimDelta(grabbed, value.translation.width).source)
+                        return
+                    }
+                    // A click on an edge seeks like anywhere else.
+                    store.seek(layout.frame(at: value.location.x))
+                }
                 if isClick, inClips {
                     store.selectedClip = store.index.clip(at: layout.frame(at: value.location.x))?.clip.id
                 }
@@ -56,6 +94,37 @@ struct StripView: View {
                     store.composer = .note
                 }
             }
+    }
+
+    /// The edge of a clip within 5 pt of a point in the clips lane. Clips
+    /// too narrow to hold an edge are scrubbed over instead, and nothing is
+    /// grabbed while an agent holds the timeline.
+    private func edge(near point: CGPoint, _ layout: Layout) -> Grab? {
+        guard store.name != nil, !store.agentHolds,
+              point.y >= Lane.clipsTop, point.y < Lane.clipsTop + Lane.clipsHeight,
+              let (start, clip) = store.index.clip(at: layout.frame(at: point.x)) else { return nil }
+        let x0 = layout.x(start), x1 = layout.x(start + clip.length)
+        guard x1 - x0 >= 16 else { return nil }
+        let frames = store.project.source(clip.source)?.frames ?? clip.srcOut
+        if point.x - x0 <= 5 {
+            return Grab(clip: clip, atStart: true, edge: start, sourceFrames: frames, scale: layout.scale)
+        }
+        if x1 - point.x <= 5 {
+            return Grab(clip: clip, atStart: false, edge: start + clip.length, sourceFrames: frames, scale: layout.scale)
+        }
+        return nil
+    }
+
+    /// A drag of `dx` points on an edge: where the edge moves on the timeline,
+    /// and the same distance in source frames for `trim`, by the clip's speed.
+    /// The clip keeps at least one frame and stays inside its source.
+    private func trimDelta(_ grab: Grab, _ dx: CGFloat) -> (timeline: Int, source: Int) {
+        let clip = grab.clip
+        var source = clip.sourceFrames(forTimeline: Int((dx / grab.scale).rounded()))
+        source = grab.atStart
+            ? min(max(source, -clip.srcIn), clip.sourceLength - 1)
+            : min(max(source, 1 - clip.sourceLength), grab.sourceFrames - clip.srcOut)
+        return (Int((Double(source) / clip.speed).rounded()), source)
     }
 
     private var pinch: some Gesture {
@@ -200,6 +269,7 @@ private struct StripClips: View, Equatable {
                             drawStandIn(&layer, body: body, clip: clip, x0: x0)
                         }
                     }
+                    if clip.isSped { drawSpeed(&gc, body: body, clip: clip, width: size.width) }
                 }
                 if selectedClip == clip.id {
                     gc.stroke(Path(roundedRect: body.insetBy(dx: 0.75, dy: 0.75), cornerRadius: Theme.clipRadius - 0.75, style: .continuous),
@@ -213,7 +283,7 @@ private struct StripClips: View, Equatable {
                     var bars = Path()
                     var x = max(wave.minX + 1, 0)
                     while x < min(wave.maxX - 1, size.width) {
-                        let frame = clip.srcIn + Int((x - x0) / layout.scale)
+                        let frame = clip.sourceFrame(atOffset: Int((x - x0) / layout.scale))
                         let height = max(1, (wave.height - 4) * Demo.level(source: clip.source, frame: frame))
                         bars.addRect(CGRect(x: x, y: wave.midY - height / 2, width: 1, height: height))
                         x += 2
@@ -266,13 +336,31 @@ private struct StripClips: View, Equatable {
             let fps = project.fps
             var x = body.minX
             while x < body.maxX {
-                let frame = clip.srcIn + Int((x - x0) / layout.scale)
+                // Timeline offset under the tile, then the source frame it shows.
+                let frame = clip.sourceFrame(atOffset: Int((x - x0) / layout.scale))
                 let seconds = Double(frame) * Double(fps.den) / Double(fps.num)
                 if let image = FilmstripCache.shared.tile(strip, seconds: seconds) {
                     gc.draw(Image(decorative: image, scale: 1), in: CGRect(x: x, y: body.minY, width: tile, height: body.height))
                 }
                 x += tile
             }
+        }
+
+        /// `2x` or `0.5x` at the clip's bottom left, on a dark pill so it reads
+        /// over any footage. Left out when the clip is too narrow for it.
+        private func drawSpeed(_ gc: inout GraphicsContext, body: CGRect, clip: Clip, width: CGFloat) {
+            let label = clip.speedLabel
+            // SF Mono 10 is 6 pt a character; skips resolving text for clips that cannot fit it.
+            let estimate = CGFloat(label.count) * 6 + 8
+            let left = max(body.minX, 0) + 3
+            let right = min(body.maxX, width) - 3
+            guard right - left >= estimate else { return }
+            let text = gc.resolve(Text(label).font(.mono(10, weight: .medium)).foregroundStyle(Theme.primary))
+            let size = text.measure(in: CGSize(width: right - left, height: 20))
+            let pill = CGRect(x: left, y: body.maxY - 3 - size.height - 2, width: size.width + 8, height: size.height + 2)
+            guard pill.maxX <= right else { return }
+            gc.fill(Path(roundedRect: pill, cornerRadius: 3, style: .continuous), with: .color(.black.opacity(0.55)))
+            gc.draw(text, at: CGPoint(x: pill.minX + 4, y: pill.midY), anchor: .leading)
         }
 
         /// Stand-in filmstrip for the demo: frame-shaped tiles with a little variation.
@@ -306,7 +394,8 @@ private struct StripMarks: View {
             hover: store.hoverNote == nil && !store.project.timeline.isEmpty ? store.hoverFrame : nil,
             hoverInNotes: store.hoverInNotes,
             flash: store.cutFlash,
-            fps: store.fps
+            fps: store.fps,
+            trimEdge: store.trimEdge
         )
         SwiftUI.TimelineView(.animation(minimumInterval: 1 / 60, paused: marks.flash == nil)) { context in
             Canvas { gc, size in
@@ -325,6 +414,7 @@ private struct StripMarks: View {
         let hoverInNotes: Bool
         let flash: ProjectStore.CutFlash?
         let fps: Fps
+        let trimEdge: Int?
 
         func draw(_ gc: inout GraphicsContext, size: CGSize, now: Date) {
             let clipsTop = Lane.clipsTop, bottom = Lane.bottom, mid = Lane.notesMid
@@ -361,6 +451,12 @@ private struct StripMarks: View {
                 let back = CGRect(x: left - 4, y: mid - measured.height / 2 - 1, width: measured.width + 8, height: measured.height + 2)
                 gc.fill(Path(roundedRect: back, cornerRadius: 4, style: .continuous), with: .color(Theme.strip))
                 gc.draw(resolved, at: CGPoint(x: left, y: mid), anchor: .leading)
+            }
+
+            // The clip edge being dragged.
+            if let trimEdge {
+                gc.fill(Path(roundedRect: CGRect(x: layout.x(trimEdge) - 1, y: clipsTop - 2, width: 2, height: bottom - clipsTop + 4), cornerRadius: 1),
+                        with: .color(.white.opacity(0.9)))
             }
 
             // Playhead through all three lanes.

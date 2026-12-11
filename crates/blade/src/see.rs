@@ -276,8 +276,8 @@ fn on_timeline(c: &Placed, from: Frame, to: Frame, within: Span) -> Option<Span>
     let a = from.max(c.src_in);
     let b = to.min(c.src_out);
     let span = Span::new(
-        (a + c.shift()).max(within.start),
-        (b + c.shift()).min(within.end),
+        c.timeline(a).max(within.start),
+        c.timeline(b).min(within.end),
     );
     (a < b && !span.is_empty()).then_some(span)
 }

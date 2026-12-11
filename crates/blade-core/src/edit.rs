@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{Marker, MarkerStatus, Project, Reply, Size, Source};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
-use crate::timeline::{Clip, Timeline};
+use crate::timeline::{Clip, Timeline, format_speed};
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -58,6 +58,11 @@ pub enum Op {
     Mute {
         ranges: Vec<Span>,
         muted: bool,
+    },
+    /// Plays the frames in `ranges` at `speed`: 2.0 is twice as fast.
+    Speed {
+        ranges: Vec<Span>,
+        speed: f64,
     },
     /// Several timeline edits as one change and one undo step.
     Batch {
@@ -116,6 +121,7 @@ impl Op {
                 | Op::Insert { .. }
                 | Op::Trim { .. }
                 | Op::Mute { .. }
+                | Op::Speed { .. }
                 | Op::Batch { .. }
                 | Op::Undo { .. }
                 | Op::Redo { .. }
@@ -521,6 +527,15 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
             let verb = if *muted { "mute" } else { "unmute" };
             format!(
                 "{verb} {}, {} changed",
+                count(ranges.len(), "range"),
+                count(changed, "clip")
+            )
+        }
+        Op::Speed { ranges, speed } => {
+            let changed = p.timeline.set_speed(ranges, *speed, &mut p.ids)?;
+            format!(
+                "speed {}, {}, {} changed",
+                format_speed(*speed),
                 count(ranges.len(), "range"),
                 count(changed, "clip")
             )

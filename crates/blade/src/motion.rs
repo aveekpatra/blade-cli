@@ -10,6 +10,7 @@ use std::sync::Arc;
 use blade_core::analysis::{self, Level};
 use blade_core::protocol::Request;
 use blade_core::time::{Frame, Span, format_range, format_seconds, format_time, parse_delta};
+use blade_core::timeline::source_to_offset;
 use blade_core::{Error, Fps, Result};
 use serde_json::{Value, json};
 
@@ -34,6 +35,8 @@ pub struct Placed {
     pub at: Frame,
     pub src_in: Frame,
     pub src_out: Frame,
+    /// Timeline frames, when the clip plays at another speed.
+    pub length: Option<Frame>,
     pub path: PathBuf,
     pub key: String,
     pub video: bool,
@@ -41,9 +44,10 @@ pub struct Placed {
 }
 
 impl Placed {
-    /// How far to add to a source frame to get its timeline frame.
-    pub fn shift(&self) -> Frame {
-        self.at - self.src_in
+    /// The timeline frame where source frame `frame` starts to show, for
+    /// `src_in <= frame <= src_out`; `src_out` gives the clip's end.
+    pub fn timeline(&self, frame: Frame) -> Frame {
+        self.at + source_to_offset(self.src_in, self.src_out, self.length, frame)
     }
 }
 
@@ -87,6 +91,7 @@ pub fn clips(
             at,
             src_in: clip.src_in,
             src_out: clip.src_out,
+            length: clip.length,
             path,
             key: key.to_string(),
             video,
@@ -122,8 +127,10 @@ pub fn levels(
             }
         };
         // A clip that carries on from the one before it, as after a split,
-        // is not a cut.
-        let mut cut = previous != Some((c.key.as_str(), c.src_in));
+        // is not a cut. In slow motion both sides of a split can hold the
+        // frame at the cut.
+        let mut cut = !matches!(previous, Some((key, out))
+            if key == c.key && (out == c.src_in || out == c.src_in + 1));
         previous = Some((c.key.as_str(), c.src_out));
         let mut i = (c.src_in as f64 / fps.as_f64() / STEP).floor() as usize;
         loop {
@@ -132,10 +139,9 @@ pub fn levels(
                 break;
             }
             let end = frame_at((i + 1) as f64 * STEP).min(c.src_out);
-            let shift = c.at - c.src_in;
             let piece = Span::new(
-                (start + shift).max(span.start),
-                (end + shift).min(span.end),
+                c.timeline(start).max(span.start),
+                c.timeline(end).min(span.end),
             );
             if !piece.is_empty() {
                 let value = changes.get(i).or(changes.last()).copied().unwrap_or(0.0);
