@@ -136,6 +136,12 @@ m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
 | `blade insert <source> [--range <range>] --at <time>` | Places footage from a source. |
 | `blade trim <clip> [--start <delta>] [--end <delta>]` | Moves a clip's edges. Deltas look like `+12f`, `-0.5s`. |
 | `blade mute <range>...` | Silences audio. `blade unmute <range>...` reverses it. |
+| `blade fit <range> <length>` | One speed for the range so it lasts exactly the length: a time like `8.4s`, or a voice line like `v3` for its length. |
+| `blade hold <time> <length>` | Holds the frame at the time still for the length, before it. `hold end 2s` holds the last frame. |
+| `blade voice <files>... [--at <time>] [--gap <time>]` | Lays sound files under the picture as voice lines, one after another. |
+| `blade voice <v> --at <time>` | Places a voice line somewhere else. |
+| `blade unvoice <v>...` | Takes voice lines out. |
+| `blade voices` | The voice lines: where each plays, how long, and what it says. Flags overlaps, lines past the end, and lines whose picture was cut. |
 | `blade speed <factor> <range>...` | Plays the frames faster or slower: `2x`, `0.5x`, `150%`, from 0.1x to 32x. `1x` sets normal speed. The sound keeps its pitch. |
 | `blade undo [n]` | Undoes the last n timeline edits, default 1. |
 | `blade redo [n]` | Redoes them. |

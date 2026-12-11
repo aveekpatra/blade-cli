@@ -97,9 +97,13 @@ struct Clip: Codable, Identifiable, Equatable, Sendable {
     var isSped: Bool { length > 0 && length != sourceLength }
     /// `(out - in) / length`: 2 plays twice as fast and takes half the time.
     var speed: Double { isSped ? Double(sourceLength) / Double(length) : 1 }
+    /// One source frame held still for longer, as `hold` makes it.
+    var isHold: Bool { sourceLength == 1 && length > 1 }
 
-    /// `2x`, `0.5x`, `1.5x`: at most 2 decimals, no trailing zeros.
+    /// `2x`, `0.5x`, `1.5x`: at most 2 decimals, no trailing zeros. `hold`
+    /// for a held frame, whose speed says nothing useful.
     var speedLabel: String {
+        if isHold { return "hold" }
         var text = String(format: "%.2f", speed)
         while text.hasSuffix("0") { text.removeLast() }
         if text.hasSuffix(".") { text.removeLast() }
@@ -140,6 +144,26 @@ struct Anchor: Codable, Equatable, Sendable {
     var frame: Int
 }
 
+/// A voice line: part of a sound file laid under the picture. It starts on
+/// the first place the footage frame `at` shows, like a note, and always
+/// plays at normal speed. See "Voice line" in docs/spec/03-model.md.
+struct Voice: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var source: String
+    var srcIn: Int
+    var srcOut: Int
+    var at: Anchor
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, at
+        case srcIn = "in"
+        case srcOut = "out"
+    }
+
+    /// Frames it plays for.
+    var length: Int { max(srcOut - srcIn, 0) }
+}
+
 struct Reply: Codable, Equatable, Sendable {
     var by: String
     var agent: String?
@@ -175,6 +199,8 @@ struct ProjectState: Codable, Equatable, Sendable {
     var sources: [Source]
     var timeline: [Clip]
     var markers: [Marker]
+    /// Absent in projects without voice lines; see `lines`.
+    var voices: [Voice]? = nil
     /// Thumbnails by source id, once the engine has made them.
     var filmstrips: [String: FilmstripInfo]? = nil
     /// Who made the last change.
@@ -188,6 +214,9 @@ struct ProjectState: Codable, Equatable, Sendable {
                                     sources: [], timeline: [], markers: [])
 
     var length: Int { timeline.reduce(0) { $0 + $1.length } }
+
+    /// The voice lines, none when the project has none.
+    var lines: [Voice] { voices ?? [] }
 
     func source(_ id: String) -> Source? { sources.first { $0.id == id } }
 
@@ -232,6 +261,22 @@ struct TimelineIndex: Sendable {
     /// Note spans in the order of `markers`; nil when the footage was cut.
     private(set) var spans: [Range<Int>?] = []
     private var spanByID: [String: Range<Int>] = [:]
+    /// Voice lines on the timeline, by start. Lines whose picture was cut
+    /// are left out.
+    private(set) var voices: [PlacedVoice] = []
+    /// Rows the voice lane needs: 0 without voice lines, 2 when some overlap.
+    private(set) var voiceRows = 0
+
+    /// A voice line with where it plays now.
+    struct PlacedVoice: Sendable {
+        var voice: Voice
+        /// Timeline frames it plays over, cut short at the end of the timeline.
+        var span: Range<Int>
+        /// 0, or 1 when it overlaps a line before it.
+        var row = 0
+        /// The file name without its extension.
+        var name: String
+    }
 
     init() {}
 
@@ -262,6 +307,35 @@ struct TimelineIndex: Sendable {
         for (marker, span) in zip(state.markers, spans) {
             if let span, spanByID[marker.id] == nil { spanByID[marker.id] = span }
         }
+        placeVoices(state)
+    }
+
+    /// Each voice line starts where its picture first shows and lasts
+    /// `out - in` frames. A line goes in the first row that is free where it
+    /// starts; when both are taken, in the one that frees first.
+    private mutating func placeVoices(_ state: ProjectState) {
+        let lines = state.lines
+        guard !lines.isEmpty else { return }
+        var names: [String: String] = [:]
+        for source in state.sources where names[source.id] == nil {
+            names[source.id] = (source.name as NSString).deletingPathExtension
+        }
+        for voice in lines where voice.length > 0 {
+            guard let start = position(of: voice.at) else { continue }
+            let end = min(start + voice.length, length)
+            guard end > start else { continue }
+            voices.append(PlacedVoice(voice: voice, span: start..<end, name: names[voice.source] ?? voice.id))
+        }
+        voices.sort { ($0.span.lowerBound, $0.span.upperBound) < ($1.span.lowerBound, $1.span.upperBound) }
+        var ends = [Int.min, Int.min]
+        for i in voices.indices {
+            let start = voices[i].span.lowerBound
+            let row = ends[0] <= start ? 0 : ends[1] <= start ? 1 : ends[0] <= ends[1] ? 0 : 1
+            voices[i].row = row
+            ends[row] = max(ends[row], voices[i].span.upperBound)
+        }
+        // The lane shows while the project has voice lines, even if all are cut.
+        voiceRows = ends[1] > Int.min ? 2 : 1
     }
 
     var count: Int { starts.count }

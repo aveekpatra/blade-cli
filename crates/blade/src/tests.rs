@@ -23,6 +23,19 @@ impl MediaBackend for FakeMedia {
         if !path.exists() {
             return Err(MediaError::Offline(path.into()));
         }
+        // An .mp3 is three seconds of sound, like one line of a voiceover.
+        if path.extension().is_some_and(|e| e == "mp3") {
+            return Ok(Probe {
+                duration: 3.0,
+                start: 0.0,
+                video: None,
+                audio: Some(Audio {
+                    codec: "mp3".into(),
+                    sample_rate: 44100,
+                    channels: 1,
+                }),
+            });
+        }
         Ok(Probe {
             duration: 10.0,
             start: 0.0,
@@ -353,6 +366,49 @@ fn speed_changes_length_and_undoes() {
     );
     rig.ok("undo", json!({ "n": 3 }));
     assert_eq!(rig.length(), 300);
+}
+
+#[test]
+fn voice_lines_fit_and_hold() {
+    let rig = Rig::new("voice");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov")] }));
+    let text = rig.ok(
+        "voice",
+        json!({ "items": [rig.file("01.mp3"), rig.file("02.mp3")], "gap": "0.5s" }),
+    );
+    assert!(text.contains("voice v1") && text.contains("voice v2"), "{text}");
+    let list = rig.ok("voices", json!({}));
+    assert!(list.contains("v1  0:00.000..0:03.000"), "{list}");
+    assert!(list.contains("v2  0:03.500..0:06.500"), "{list}");
+    assert!(list.contains("Hello, this is a test."), "{list}");
+
+    // Placed earlier, v2 overlaps v1.
+    rig.ok("voice", json!({ "items": ["v2"], "at": "2" }));
+    assert!(rig.ok("voices", json!({})).contains("overlaps v1"));
+
+    // Fit the picture from v1 to v2 to v1's length: v2 starts as v1 ends.
+    rig.ok("fit", json!({ "range": "v1..v2", "length": "v1" }));
+    let list = rig.ok("voices", json!({}));
+    assert!(list.contains("v2  0:03.000..0:06.000"), "{list}");
+    assert!(!list.contains("overlaps"), "{list}");
+
+    // A line past the end, then a held last frame to make room for it.
+    rig.ok("voice", json!({ "items": ["v2"], "at": "end-1s" }));
+    assert!(rig.ok("voices", json!({})).contains("past the end"));
+    let before = rig.length();
+    rig.ok("hold", json!({ "at": "end", "length": "2s" }));
+    assert_eq!(rig.length(), before + 60);
+    assert!(!rig.ok("voices", json!({})).contains("past the end"));
+
+    assert!(rig.ok("status", json!({})).contains("2 lines, 6.000s"));
+    assert!(rig.ok("transcript", json!({})).contains("Hello"));
+    assert_eq!(
+        rig.code("voice", json!({ "items": ["v1", rig.file("03.mp3")] })),
+        "bad_args"
+    );
+    rig.ok("unvoice", json!({ "ids": ["v1"] }));
+    assert_eq!(rig.code("unvoice", json!({ "ids": ["v1"] })), "not_found");
 }
 
 #[test]

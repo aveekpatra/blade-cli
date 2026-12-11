@@ -61,11 +61,12 @@ One window per project.
 | Clip | Its filmstrip. Clips are 2 pt apart, so every cut is visible. Names and ids are not shown. |
 | Selected clip | 1.5 pt white outline |
 | Muted clip | Waveform at 25% |
+| Voice lines | A lane under the clips, one rounded bar per line from where it starts to where it ends, with the file's name. Lines that overlap are drawn in two rows. The lane shows whenever the project has voice lines. |
 | Clip at another speed | Its filmstrip, with the speed, like `2x` or `0.5x`, in a small label at its bottom left when the clip is wide enough |
 | Offline clip | Red at 35%, with the file name |
 | Point note | A 6 pt dot in the notes lane |
 | Range note | A 4 pt bar across its range in the notes lane |
-| Playhead | A 1.5 pt white line through all three lanes |
+| Playhead | A 1.5 pt white line through every lane |
 | Selection from I to O | White at 10% over the strip |
 | Agent change | A blue line at each new cut, fading out over 2 seconds |
 
@@ -171,7 +172,7 @@ Debug builds read these environment variables, like LexyOS:
 
 - `BLADE_DEMO=1` loads a built-in demo project and skips the engine.
 - `BLADE_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
-- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips and 100 notes. States combine with commas, like `big,playing`.
+- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips, 100 notes, 40 voice lines and some held frames. States combine with commas, like `big,playing`.
 - `BLADE_TIMING=1` prints how long each timeline draw takes to stderr, in all builds: `clips` for the clip layer, `marks` for the playhead layer.
 
 An agent uses these to look at UI changes without clicking through the app.

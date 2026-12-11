@@ -342,6 +342,31 @@ pub enum Command {
         #[arg(required = true)]
         ranges: Vec<String>,
     },
+    /// One speed for a range so it lasts exactly a length: 8.4s, or a voice
+    /// line like v3 for its length.
+    Fit { range: String, length: String },
+    /// Hold the frame at a time still for a length, before it. `hold end 2s`
+    /// holds the last frame.
+    Hold { at: String, length: String },
+    /// Lay sound files under the picture as voice lines, one after another,
+    /// or place a voice line (v3) somewhere else with --at.
+    Voice {
+        #[arg(required = true)]
+        items: Vec<String>,
+        /// Where the first line starts. Default: where the last line ends.
+        #[arg(long)]
+        at: Option<String>,
+        /// Time between lines, like 0.3s.
+        #[arg(long)]
+        gap: Option<String>,
+    },
+    /// Take voice lines out. Their files stay in the project.
+    Unvoice {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// The voice lines: where each plays, how long, and what it says.
+    Voices,
     /// Play ranges faster or slower: 2x, 0.5x, 150%. 1x is normal speed.
     Speed {
         speed: String,
@@ -472,6 +497,16 @@ impl Command {
                 fix(out)
             }
             Command::Add { files, .. } => files.iter_mut().for_each(fix),
+            Command::Voice { items, .. } => {
+                for item in items.iter_mut() {
+                    let is_id = item.len() > 1
+                        && item.starts_with('v')
+                        && item[1..].bytes().all(|b| b.is_ascii_digit());
+                    if !is_id && let Ok(abs) = std::path::absolute(&*item) {
+                        *item = abs.display().to_string();
+                    }
+                }
+            }
             Command::Apply { file: Some(file) } => fix(file),
             Command::Relink { path, .. } => fix(path),
             Command::Export { file, .. } => fix(file),

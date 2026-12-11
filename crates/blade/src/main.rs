@@ -13,6 +13,7 @@ mod project;
 mod render;
 mod skill;
 mod sources;
+mod voice;
 #[cfg(test)]
 mod tests;
 

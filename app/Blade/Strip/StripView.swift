@@ -1,12 +1,14 @@
 import SwiftUI
 import QuartzCore
 
-/// The timeline: a notes lane, the clips, the waveform. Two Canvases: one
+/// The timeline: a notes lane, the clips, the waveform, and the voice lines
+/// when there are any. Two Canvases: one
 /// for the clips and notes, which redraws only when the project, zoom, width
 /// or selection change, and a light one on top for the playhead, the pointer
 /// and the agent's cut flash, which redraws every frame. See docs/spec/09-app.md.
 struct StripView: View {
-    static let height: CGFloat = 98
+    /// Taller by a row or two when the project has voice lines.
+    static func height(voiceRows: Int) -> CGFloat { Lane.end(voiceRows: voiceRows) + Theme.stripPadding }
 
     @Environment(ProjectStore.self) private var store
     @State private var zoomAtPinch: Double?
@@ -39,6 +41,7 @@ struct StripView: View {
             .onContinuousHover { phase in hover(phase, width: width) }
             .overlay(alignment: .topLeading) { NoteCardSpot(width: width) }
         }
+        .frame(height: Self.height(voiceRows: store.index.voiceRows))
     }
 
     // MARK: Pointer. Layout is worked out when the event comes, so the body
@@ -174,6 +177,15 @@ private enum Lane {
     static let waveTop: CGFloat = 73
     static let waveHeight: CGFloat = 21
     static let bottom = waveTop + waveHeight
+    static let voiceTop = bottom + 3
+    static let voiceHeight: CGFloat = 14
+    static let voiceGap: CGFloat = 2
+
+    /// Where the lanes end: under the waveform, or under the voice rows.
+    static func end(voiceRows: Int) -> CGFloat {
+        guard voiceRows > 0 else { return bottom }
+        return voiceTop + CGFloat(voiceRows) * voiceHeight + CGFloat(voiceRows - 1) * voiceGap
+    }
 }
 
 // MARK: Clips and notes
@@ -292,16 +304,19 @@ private struct StripClips: View, Equatable {
                 }
             }
 
-            // Selection from I to O.
+            if !index.voices.isEmpty { drawVoices(&gc, width: size.width) }
+
+            // Selection from I to O, over the voice lines too.
+            let end = Lane.end(voiceRows: index.voiceRows)
             if let selection {
                 let rect = CGRect(x: layout.x(selection.lowerBound), y: clipsTop,
-                                  width: layout.x(selection.upperBound) - layout.x(selection.lowerBound), height: bottom - clipsTop)
+                                  width: layout.x(selection.upperBound) - layout.x(selection.lowerBound), height: end - clipsTop)
                 gc.fill(Path(rect), with: .color(.white.opacity(0.10)))
                 for edge in [rect.minX, rect.maxX] {
                     gc.fill(Path(CGRect(x: edge - 0.5, y: rect.minY, width: 1, height: rect.height)), with: .color(.white.opacity(0.7)))
                 }
             } else if let start = inPoint {
-                gc.fill(Path(CGRect(x: layout.x(start) - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.7)))
+                gc.fill(Path(CGRect(x: layout.x(start) - 0.5, y: clipsTop, width: 1, height: end - clipsTop)), with: .color(.white.opacity(0.7)))
             }
 
             // Notes lane, from the spans worked out with the state.
@@ -344,6 +359,46 @@ private struct StripClips: View, Equatable {
                 }
                 x += tile
             }
+        }
+
+        /// One rounded bar per voice line, 2 pt apart like clips, with the
+        /// file's name where it fits. Lines are sorted by start, so drawing
+        /// stops at the first one past the right edge.
+        private func drawVoices(_ gc: inout GraphicsContext, width: CGFloat) {
+            for line in index.voices {
+                let x0 = layout.x(line.span.lowerBound), x1 = layout.x(line.span.upperBound)
+                if x0 > width { break }
+                guard x1 >= 0 else { continue }
+                let y = Lane.voiceTop + CGFloat(line.row) * (Lane.voiceHeight + Lane.voiceGap)
+                let bar = CGRect(x: x0 + 1, y: y, width: max(x1 - x0 - 2, 2), height: Lane.voiceHeight)
+                gc.fill(Path(roundedRect: bar, cornerRadius: 3, style: .continuous), with: .color(Ink.voice))
+                // The name sits in the part of the bar on screen. 10 pt text is
+                // about 5.5 pt a character; skip bars too short for a few.
+                let left = max(bar.minX, 0) + 5, right = min(bar.maxX, width) - 4
+                guard right - left >= 20 else { continue }
+                drawName(&gc, line.name, in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height))
+            }
+        }
+
+        /// A name on one line, cut short with "..." when it does not fit.
+        private func drawName(_ gc: inout GraphicsContext, _ name: String, in rect: CGRect) {
+            func resolved(_ text: String) -> GraphicsContext.ResolvedText {
+                gc.resolve(Text(text).font(.system(size: 10)).foregroundStyle(Theme.secondary))
+            }
+            let unbounded = CGSize(width: .infinity, height: rect.height)
+            var text = resolved(name)
+            var measured = text.measure(in: unbounded).width
+            if measured > rect.width {
+                // Guess from the average width, then drop letters until it fits.
+                var keep = Int(Double(name.count) * Double(rect.width / measured)) - 2
+                repeat {
+                    guard keep >= 2 else { return }
+                    text = resolved(String(name.prefix(keep)) + "...")
+                    measured = text.measure(in: unbounded).width
+                    keep -= 1
+                } while measured > rect.width
+            }
+            gc.draw(text, at: CGPoint(x: rect.minX, y: rect.midY), anchor: .leading)
         }
 
         /// `2x` or `0.5x` at the clip's bottom left, on a dark pill so it reads
@@ -395,7 +450,8 @@ private struct StripMarks: View {
             hoverInNotes: store.hoverInNotes,
             flash: store.cutFlash,
             fps: store.fps,
-            trimEdge: store.trimEdge
+            trimEdge: store.trimEdge,
+            end: Lane.end(voiceRows: store.index.voiceRows)
         )
         SwiftUI.TimelineView(.animation(minimumInterval: 1 / 60, paused: marks.flash == nil)) { context in
             Canvas { gc, size in
@@ -415,6 +471,8 @@ private struct StripMarks: View {
         let flash: ProjectStore.CutFlash?
         let fps: Fps
         let trimEdge: Int?
+        /// Bottom of the last lane: the waveform, or the voice lines.
+        let end: CGFloat
 
         func draw(_ gc: inout GraphicsContext, size: CGSize, now: Date) {
             let clipsTop = Lane.clipsTop, bottom = Lane.bottom, mid = Lane.notesMid
@@ -432,7 +490,7 @@ private struct StripMarks: View {
             // Pointer position, its time, and a ghost note where M or a click would put one.
             if let hover {
                 let x = layout.x(hover)
-                gc.fill(Path(CGRect(x: x - 0.5, y: clipsTop, width: 1, height: bottom - clipsTop)), with: .color(.white.opacity(0.25)))
+                gc.fill(Path(CGRect(x: x - 0.5, y: clipsTop, width: 1, height: end - clipsTop)), with: .color(.white.opacity(0.25)))
                 let d: CGFloat = 6
                 let ghost = Path(ellipseIn: CGRect(x: x - d / 2, y: mid - d / 2, width: d, height: d))
                 if hoverInNotes {
@@ -459,9 +517,9 @@ private struct StripMarks: View {
                         with: .color(.white.opacity(0.9)))
             }
 
-            // Playhead through all three lanes.
+            // Playhead through all the lanes.
             let head = layout.x(playhead)
-            gc.fill(Path(roundedRect: CGRect(x: head - 0.75, y: Lane.notesTop, width: 1.5, height: bottom - Lane.notesTop), cornerRadius: 0.75),
+            gc.fill(Path(roundedRect: CGRect(x: head - 0.75, y: Lane.notesTop, width: 1.5, height: end - Lane.notesTop), cornerRadius: 0.75),
                     with: .color(Ink.playhead))
         }
     }

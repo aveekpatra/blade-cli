@@ -333,7 +333,39 @@ fn said(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(Fp
             }
         }
     }
-    Ok((fps, found, audio))
+    // Voice lines are said too, where they play.
+    let voices = {
+        let shared = engine.pick(req.project.as_deref())?;
+        let p = shared.lock().unwrap();
+        crate::voice::placed(p.project())?.0
+    };
+    for (vi, v) in voices.iter().enumerate() {
+        let words = &spoken(engine, &project, &v.path, &v.source.fingerprint.hash)?.words;
+        let end = v.src_in + v.span.len();
+        let first = words.partition_point(|(_, w)| frame_at(w.start, fps) < v.src_in);
+        for (si, word) in &words[first..] {
+            let from = frame_at(word.start, fps);
+            if from >= end {
+                break;
+            }
+            let to = frame_at(word.end, fps).max(from + 1).min(end);
+            let piece = Span::new(
+                (v.span.start + from - v.src_in).max(span.start),
+                (v.span.start + to - v.src_in).min(span.end),
+            );
+            if !piece.is_empty() {
+                found.push(Said {
+                    span: piece,
+                    text: word.text.clone(),
+                    sentence: (clips.len() + vi, *si),
+                });
+            }
+        }
+    }
+    if !voices.is_empty() {
+        found.sort_by_key(|w| w.span.start);
+    }
+    Ok((fps, found, audio || !voices.is_empty()))
 }
 
 // MARK: Commands

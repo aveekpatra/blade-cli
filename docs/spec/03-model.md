@@ -13,6 +13,7 @@ A project is a folder named `<name>.blade`. It holds one timeline, the list of s
 | `sources` | Imported files. |
 | `timeline` | Clips in play order. |
 | `markers` | Points and ranges with comments. |
+| `voices` | Voice lines: sound files laid under the picture, like a voiceover. |
 
 The frame rate comes from the first video imported. Blade rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `blade new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
 
@@ -34,6 +35,7 @@ Every command that takes a time accepts these forms:
 | clock | `1:02.5`, `1:02:03` | minutes:seconds, or hours:minutes:seconds |
 | frame | `f1875` | frame 1875 |
 | marker | `m3`, `m3.end` | where marker 3 starts, or one frame past where it ends |
+| voice line | `v2`, `v2.end` | where voice line 2 starts, or one frame past where it ends |
 | clip | `c4`, `c4.end` | where clip 4 starts, or one frame past where it ends |
 | edge | `start`, `end` | frame 0, or one frame past the last frame |
 | offset | `m3-10f`, `c4.end+0.5s`, `1:02+3f` | any form above, plus or minus frames (`f`) or seconds (`s`) |
@@ -46,7 +48,7 @@ SMPTE timecode with a frame field (`00:01:02:12`) is not accepted. At 29.97 fps 
 
 A range is `<time>..<time>`. It is half open, like a slice in code. It includes the frame at the first time and stops before the frame at the second. `f100..f120` is 20 frames.
 
-A marker id is also a range, from where the marker starts to where it ends. A clip id is the whole clip. So `blade delete c4` and `blade sheet m2` both work.
+A marker id is also a range, from where the marker starts to where it ends. A clip id is the whole clip. A voice line id is the stretch of picture it plays over. So `blade delete c4` and `blade sheet m2` both work.
 
 ## Ids
 
@@ -55,6 +57,7 @@ A marker id is also a range, from where the marker starts to where it ends. A cl
 | Source | `s` and a number | `s2` |
 | Clip | `c` and a number | `c14` |
 | Marker | `m` and a number | `m3` |
+| Voice line | `v` and a number | `v2` |
 | Job | `j` and a number | `j7` |
 
 Ids are never reused within a project. A clip keeps its id when it is trimmed or moved. When a clip is split, the left part keeps the id and the right part gets a new one.
@@ -91,6 +94,21 @@ A clip is a piece of one source placed on the timeline.
 A clip's length is `length` when it is set, and `out - in` when it is not. Its place on the timeline is the sum of the lengths of the clips before it. Positions are never stored, so they cannot drift out of step.
 
 A clip's speed is `(out - in) / length`. At 2 it plays twice as fast and takes half the time. Frame k of a clip, counted from its start on the timeline, shows source frame `in + floor(k * (out - in) / length)`. At 2x every other source frame shows; at 0.5x each one shows twice.
+
+## Voice line
+
+A voice line is a sound file, or part of one, laid under the picture: a line of a voiceover. It plays over the clips and does not take time on the timeline, so the picture can be cut, sped up and slowed down around it.
+
+| Field | Meaning |
+|---|---|
+| `id` | `v2` |
+| `source` | The sound file, a source like any other |
+| `in`, `out` | Source frames it plays, at the project rate |
+| `at` | Source and source frame of the picture it starts on |
+
+A voice line is pinned to the picture it starts on, the way a marker is. If the agent cuts ten seconds before it, it moves left with its picture, so a line about a screen stays with that screen through every later cut and speed change. It always plays at normal speed, so it takes `out - in` frames wherever it starts.
+
+If the frame it starts on is cut, the line is off the timeline: it does not play or export until it is placed again. A line that runs past the end of the timeline is cut short there.
 
 ## Marker
 

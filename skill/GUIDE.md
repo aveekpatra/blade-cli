@@ -38,10 +38,11 @@ While you work you hold the timeline, so the user's edits cannot shift the times
 | `f1875` | frame 1875 of the timeline |
 | `m3`, `m3.end` | where note 3 starts, or ends |
 | `c4`, `c4.end` | where clip 4 starts, or ends |
+| `v2`, `v2.end` | where voice line 2 starts, or ends |
 | `start`, `end` | the edges of the timeline |
 | `m3-10f`, `c4.end+0.5s` | any of these plus or minus frames or seconds |
 
-A range `a..b` includes `a` and stops before `b`. A note or clip id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
+A range `a..b` includes `a` and stops before `b`. A note, clip or voice line id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
 
 ## Find the moment: text first, then frames
 
@@ -121,6 +122,28 @@ EOF
 After a cut, check the join once with `blade sheet f<frame where the cut is> --around 3`; if you found the moment by text, `find` it again to confirm it is gone. Then stop.
 
 If an edit does not do what you expected, look at `blade timeline` around it before you change anything else. Undo only your own last edit with `blade undo`; the user shares the undo history, and `blade log` shows who did what. Never `blade restore` to a rev before the user's own changes without asking.
+
+## Voiceover
+
+A voiceover is voice lines: sound files laid under the picture. Each line is pinned to the picture it starts on, so it moves with that picture through every cut and speed change. Ask for one file per line of the script; one long file cannot be placed line by line.
+
+```bash
+blade voice ~/vo/01.mp3 ~/vo/02.mp3 ~/vo/03.mp3   # lay them down, one after another
+blade voices                                     # where each plays, how long, what it says
+blade voice v2 --at 0:41.2                       # start line 2 on that moment
+blade fit v2..v3 v2                              # picture between lines 2 and 3 lasts as long as line 2
+blade hold end 2s                                # hold the last frame for a line past the end
+blade unvoice v4
+```
+
+To cut a recording to a voiceover, work from the first line to the last:
+
+1. `blade voices` to read the lines. For each, `find` the moment on screen it talks about, and `voice v<n> --at` that moment.
+2. Cut what no line needs. `still` and `scenes` find the waits.
+3. `fit v<n>..v<n+1> v<n>` so the picture under each line lasts exactly as long as the line, and the next line starts as it ends. A fit past 32x says to cut more; one below 0.1x says to `hold`.
+4. `blade voices` again. Fix every line it flags: overlapping, past the end, or cut (the picture it started on was deleted; place it again).
+
+Voice lines are mixed into the export with the clips' sound. Mute the recording's own sound first if it is noise: `blade mute start..end`. `voice`, `unvoice` and `voice --at` do not go through undo; `fit` and `hold` do.
 
 ## Screen recordings
 

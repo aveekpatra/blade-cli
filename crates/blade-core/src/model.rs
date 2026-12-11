@@ -22,6 +22,32 @@ fn place_by(marker: &Marker, first: impl Fn(&Anchor) -> Option<Frame>) -> Placem
     }
 }
 
+/// A sound file, or part of one, laid under the picture: a line of a
+/// voiceover. Pinned to the picture it starts on, like a marker, and always
+/// at normal speed. See docs/spec/03-model.md.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voice {
+    pub id: String,
+    pub source: String,
+    #[serde(rename = "in")]
+    pub src_in: Frame,
+    #[serde(rename = "out")]
+    pub src_out: Frame,
+    /// The picture it starts on.
+    pub at: Anchor,
+}
+
+impl Voice {
+    /// Frames it plays for.
+    pub fn len(&self) -> Frame {
+        self.src_out - self.src_in
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() <= 0
+    }
+}
+
 /// Version of the project.json layout.
 pub const FORMAT: u32 = 1;
 
@@ -35,6 +61,8 @@ pub struct Project {
     pub sources: Vec<Source>,
     pub timeline: Timeline,
     pub markers: Vec<Marker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<Voice>,
     pub ids: Ids,
     /// No frame rate was given at creation: the first video sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -191,6 +219,7 @@ impl Project {
             sources: Vec::new(),
             timeline: Timeline::default(),
             markers: Vec::new(),
+            voices: Vec::new(),
             ids: Ids::default(),
             auto_format: false,
         }
@@ -219,6 +248,19 @@ impl Project {
             source: clip.source.clone(),
             frame: clip.source_at(offset),
         })
+    }
+
+    pub fn voice(&self, id: &str) -> Option<&Voice> {
+        self.voices.iter().find(|v| v.id == id)
+    }
+
+    /// Where a voice line plays on the timeline, or None when the picture it
+    /// starts on was cut. The end can be past the end of the timeline.
+    pub fn voice_span(&self, voice: &Voice) -> Option<Span> {
+        let start = self
+            .timeline
+            .first_position_of(&voice.at.source, voice.at.frame)?;
+        Some(Span::new(start, start + voice.len()))
     }
 
     /// Where a marker is now. Copied footage uses its first appearance.
@@ -270,6 +312,11 @@ impl Anchors for Project {
         match id.as_bytes().first() {
             Some(b'c') => self.timeline.span_of(id),
             Some(b'm') => self.marker(id).and_then(|m| self.place(m).span()),
+            // The picture a voice line plays over, up to the end.
+            Some(b'v') => self
+                .voice(id)
+                .and_then(|v| self.voice_span(v))
+                .map(|s| Span::new(s.start, s.end.min(self.timeline.len()))),
             _ => None,
         }
     }
@@ -356,6 +403,46 @@ mod tests {
             rev: 0,
             seen: 0,
         }
+    }
+
+    fn voice(id: &str, at: Frame, frames: Frame) -> Voice {
+        Voice {
+            id: id.into(),
+            source: "s9".into(),
+            src_in: 0,
+            src_out: frames,
+            at: Anchor {
+                source: "s1".into(),
+                frame: at,
+            },
+        }
+    }
+
+    #[test]
+    fn voice_lines_follow_their_picture() {
+        let mut p = project();
+        p.voices = vec![voice("v1", 60, 90), voice("v2", 200, 120)];
+        assert_eq!(p.span("v1"), Some(Span::new(60, 150)));
+        // Cut a second before them: both move left with their picture.
+        let mut ids = p.ids.clone();
+        p.timeline.delete(&[Span::new(0, 30)], &mut ids);
+        assert_eq!(p.span("v1"), Some(Span::new(30, 120)));
+        assert_eq!(p.span("v2"), Some(Span::new(170, 290)));
+        // Fit the picture between them to line 1's length: v2 starts as v1 ends.
+        let between = Span::new(p.span("v1").unwrap().start, p.span("v2").unwrap().start);
+        p.timeline.fit(between, p.voice("v1").unwrap().len(), &mut ids).unwrap();
+        assert_eq!(p.span("v2").unwrap().start, p.span("v1").unwrap().end);
+        // Cut the frame a line starts on: it is off the timeline.
+        let start = p.span("v1").unwrap().start;
+        p.timeline.delete(&[Span::new(start, start + 1)], &mut ids);
+        assert_eq!(p.span("v1"), None);
+        // A line past the end is cut short as a range, not as a line.
+        let mut p = project();
+        let mut late = voice("v3", 250, 100);
+        late.at.source = "s2".into();
+        p.voices = vec![late];
+        assert_eq!(p.span("v3"), Some(Span::new(550, 600)));
+        assert_eq!(p.voice_span(p.voice("v3").unwrap()), Some(Span::new(550, 650)));
     }
 
     #[test]

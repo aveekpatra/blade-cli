@@ -32,7 +32,8 @@ struct PlayerView: NSViewRepresentable {
 /// Turns a timeline into an AVMutableComposition: one insertTimeRange per
 /// clip, audio on its own track so muted clips can leave it out. A clip at
 /// another speed is scaled to its length on the timeline, so composition time
-/// is always timeline frame / fps. Each source's asset, tracks and video
+/// is always timeline frame / fps. Voice lines go on audio tracks of their
+/// own, at normal speed. Each source's asset, tracks and video
 /// start are loaded once and kept, so a rebuild after an edit does no file work.
 /// See "Playback in the app" in docs/spec/07-media.md.
 @MainActor
@@ -48,7 +49,7 @@ final class CompositionBuilder {
 
     private var media: [String: Media] = [:]
 
-    func build(_ project: ProjectState) async throws -> AVMutableComposition {
+    func build(_ project: ProjectState, voices: [TimelineIndex.PlacedVoice] = []) async throws -> AVMutableComposition {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -94,7 +95,42 @@ final class CompositionBuilder {
                 composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: length)
             }
         }
+        try await addVoices(voices, to: composition, sources: sources, fps: fps)
         return composition
+    }
+
+    /// Voice lines on their own audio tracks, as few as hold them without
+    /// overlap: each line goes on the first track that has ended by its
+    /// start, after empty time up to it. `voices` are sorted by start and
+    /// already cut short at the end of the timeline; lines off it are not there.
+    private func addVoices(_ voices: [TimelineIndex.PlacedVoice], to composition: AVMutableComposition,
+                           sources: [String: Source], fps: Fps) async throws {
+        var tracks: [(track: AVMutableCompositionTrack, end: Int)] = []
+        for line in voices {
+            try Task.checkCancellation()
+            // A missing or silent file leaves its line out, not the whole timeline.
+            guard let source = sources[line.voice.source], !source.isOffline,
+                  let file = try? await load(source.path), let sound = file.audio else { continue }
+            let start = line.span.lowerBound
+            let slot: Int
+            if let free = tracks.firstIndex(where: { $0.end <= start }) {
+                slot = free
+            } else {
+                guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                else { continue }
+                tracks.append((track, 0))
+                slot = tracks.count - 1
+            }
+            let track = tracks[slot].track
+            if tracks[slot].end < start {
+                track.insertEmptyTimeRange(CMTimeRange(start: Self.time(tracks[slot].end, fps), end: Self.time(start, fps)))
+            }
+            tracks[slot].end = start
+            let range = CMTimeRange(start: Self.time(line.voice.srcIn, fps), duration: Self.time(line.span.count, fps))
+            if (try? track.insertTimeRange(range, of: sound, at: Self.time(start, fps))) != nil {
+                tracks[slot].end = line.span.upperBound
+            }
+        }
     }
 
     private func load(_ path: String) async throws -> Media {

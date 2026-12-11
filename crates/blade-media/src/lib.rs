@@ -107,6 +107,15 @@ pub struct ExportPiece {
     pub duration: f64,
 }
 
+/// Part of a sound file played from `at` seconds into the output.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoicePiece {
+    pub path: PathBuf,
+    pub start: f64,
+    pub end: f64,
+    pub at: f64,
+}
+
 impl ExportPiece {
     /// Whether it plays faster or slower than the source.
     pub fn is_scaled(&self) -> bool {
@@ -140,6 +149,8 @@ pub enum Container {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportPlan {
     pub pieces: Vec<ExportPiece>,
+    /// Sound laid under the picture, mixed with the pieces' sound.
+    pub voices: Vec<VoicePiece>,
     pub codec: Codec,
     pub quality: Quality,
     pub width: u32,

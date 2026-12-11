@@ -21,7 +21,6 @@ struct ProjectView: View {
                 .padding(.top, 2)
             TimeRow()
             StripView()
-                .frame(height: StripView.height)
                 .padding([.horizontal, .bottom], Theme.edge)
         }
         .background(Theme.background)

@@ -111,6 +111,9 @@ pub fn status(project: &Project, path: &str, last: Option<&LogEntry>, jobs: &[St
             format!("{open} open, {} done", project.markers.len() - open),
         ],
     ];
+    if let Some(voices) = crate::voice::status_line(project) {
+        rows.push(vec!["voices".into(), voices]);
+    }
     let problems = source_problems(project);
     if !problems.is_empty() {
         rows.push(vec!["sources".into(), problems.join("; ")]);

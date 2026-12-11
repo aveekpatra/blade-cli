@@ -86,6 +86,9 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
             Ok(json!({ "text": render::log(&tail) }))
         }
         "markers" => markers(engine, req, &a),
+        "voice" => crate::voice::voice(engine, req, &a),
+        "unvoice" => crate::voice::unvoice(engine, req, &a),
+        "voices" => crate::voice::voices(engine, req, &a),
         "marker" => media_ops::marker(engine, req, &a),
         "mark" => mark(engine, req, &a),
         "reply" => {
@@ -96,7 +99,7 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "done" | "reopen" | "unmark" => marker_status(engine, req, &a),
         "add" => media_ops::add(engine, req, &a),
         "split" | "delete" | "rm" | "keep" | "move" | "copy" | "insert" | "trim" | "mute"
-        | "unmute" | "speed" => {
+        | "unmute" | "speed" | "fit" | "hold" => {
             let shared = engine.pick(req.project.as_deref())?;
             commit(engine, req, &shared, |p| build_edit(&req.cmd, &a, p))
         }
@@ -212,9 +215,11 @@ pub fn source<'a>(p: &'a Project, key: &str) -> Result<&'a Source> {
         .ok_or_else(|| Error::NotFound(format!("no source `{key}`. List them: blade sources")))
 }
 
-/// `m3` or `c4` on their own are ranges; anything else is a time.
+/// `m3`, `c4` or `v2` on their own are ranges; anything else is a time.
 fn is_range_id(text: &str) -> bool {
-    text.len() > 1 && text.starts_with(['m', 'c']) && text[1..].bytes().all(|b| b.is_ascii_digit())
+    text.len() > 1
+        && text.starts_with(['m', 'c', 'v'])
+        && text[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
 // MARK: Committing
@@ -343,6 +348,9 @@ fn editing(cmd: &str) -> Option<&'static str> {
         "trim" => "trimming",
         "mute" | "unmute" => "changing the sound",
         "speed" => "changing speed",
+        "fit" => "fitting to time",
+        "hold" => "holding a frame",
+        "voice" | "unvoice" => "placing the voiceover",
         "undo" | "redo" | "restore" => "undoing",
         "apply" => "editing",
         "add" | "insert" => "adding footage",
@@ -471,7 +479,7 @@ fn app(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     Ok(json!({ "connected": reached > 0, "action": action, "text": "" }))
 }
 
-fn agent(req: &Request) -> Option<String> {
+pub fn agent(req: &Request) -> Option<String> {
     match req.by {
         Author::Agent => req.agent.clone(),
         Author::You => None,
@@ -543,6 +551,14 @@ fn build_edit(cmd: &str, a: &Args, p: &Project) -> Result<Op> {
         "unmute" => Op::Mute {
             ranges: spans("ranges")?,
             muted: false,
+        },
+        "fit" => Op::Fit {
+            range: range(p, a.need("range")?)?,
+            length: crate::voice::length(p, a.need("length")?)?,
+        },
+        "hold" => Op::Hold {
+            at: time(p, a.need("at")?)?,
+            length: crate::voice::length(p, a.need("length")?)?,
         },
         "speed" => Op::Speed {
             speed: match a.0.get("speed") {

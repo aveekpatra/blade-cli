@@ -174,6 +174,8 @@ pub struct Ids {
     pub clip: u32,
     pub marker: u32,
     pub job: u32,
+    #[serde(default)]
+    pub voice: u32,
 }
 
 impl Ids {
@@ -460,6 +462,74 @@ impl Timeline {
         clip.src_out = new_out;
         clip.settle();
         Ok(())
+    }
+
+    /// Sets one speed for the frames in `range` so they last `length` frames.
+    /// Each clip's length is rounded so the range adds up exactly. Returns
+    /// the speed.
+    pub fn fit(&mut self, range: Span, length: Frame, ids: &mut Ids) -> Result<f64> {
+        self.check_range(range)?;
+        if length < 1 {
+            return Err(Error::BadArgs("fit to what length? It must be at least one frame".into()));
+        }
+        let inside = self.split_at_edges(&[range], ids);
+        let picked: Vec<usize> = (0..self.clips.len()).filter(|&i| inside[i]).collect();
+        let source: Frame = picked.iter().map(|&i| self.clips[i].src_len()).sum();
+        let speed = source as f64 / length as f64;
+        if !SPEEDS.contains(&speed) {
+            let advice = if speed > *SPEEDS.end() {
+                "Cut some of the range first"
+            } else {
+                "Hold a frame for the rest, with blade hold"
+            };
+            return Err(Error::OutOfRange(format!(
+                "that needs {}, outside {}x to {}x. {advice}",
+                format_speed(speed),
+                SPEEDS.start(),
+                SPEEDS.end()
+            )));
+        }
+        // Where each clip ends, rounded, so rounding never adds up.
+        let mut used = 0;
+        let mut placed = 0;
+        for &i in &picked {
+            used += self.clips[i].src_len();
+            let end = ((used as i128 * length as i128 + source as i128 / 2) / source as i128) as Frame;
+            let clip = &mut self.clips[i];
+            clip.length = Some((end - placed).max(1));
+            clip.settle();
+            placed = end;
+        }
+        Ok(speed)
+    }
+
+    /// Holds the frame at `t` still for `length` frames, before it, as a
+    /// muted clip of that one source frame. At the end it holds the last
+    /// frame. Returns the new clip's id.
+    pub fn hold(&mut self, t: Frame, length: Frame, ids: &mut Ids) -> Result<String> {
+        self.check_point(t)?;
+        if length < 1 {
+            return Err(Error::BadArgs("hold for how long? It must be at least one frame".into()));
+        }
+        let shown = if t < self.len() { t } else { t - 1 };
+        let (i, offset) = self
+            .locate(shown)
+            .ok_or_else(|| Error::OutOfRange("the timeline is empty: nothing to hold".into()))?;
+        let frame = self.clips[i].source_at(offset);
+        let source = self.clips[i].source.clone();
+        let at = self.split(t, ids);
+        let id = ids.next_clip();
+        let mut held = Clip {
+            id: id.clone(),
+            source,
+            src_in: frame,
+            src_out: frame + 1,
+            muted: true,
+            length: Some(length),
+        };
+        held.settle();
+        self.clips.insert(at, held);
+        Ok(id)
     }
 
     /// Sets the speed of the frames in `ranges`: 2.0 plays twice as fast.
@@ -1034,6 +1104,42 @@ mod tests {
         }
         assert_eq!(t.first_position_of("a", 51), Some(26));
         assert_eq!(t.first_position_of("a", 101), Some(52));
+    }
+
+    #[test]
+    fn fit_lasts_exactly_the_length() {
+        let (mut t, mut ids) = timeline(&[("a", 0, 100), ("b", 0, 77), ("a", 200, 333)]);
+        // f50..f250 covers parts of all three clips: 200 source frames.
+        let speed = t.fit(Span::new(50, 250), 61, &mut ids).unwrap();
+        assert!((speed - 200.0 / 61.0).abs() < 1e-9);
+        assert_eq!(t.len(), 50 + 61 + 60);
+        let inside: Frame = t.clips[1..4].iter().map(Clip::len).sum();
+        assert_eq!(inside, 61);
+        // Slower works too, down to 0.1x.
+        let (mut t, mut ids) = timeline(&[("a", 0, 100)]);
+        t.fit(Span::new(0, 100), 300, &mut ids).unwrap();
+        assert_eq!(t.len(), 300);
+        assert_eq!(t.fit(Span::new(0, 300), 5000, &mut ids).unwrap_err().code(), "out_of_range");
+        assert_eq!(t.fit(Span::new(0, 300), 1, &mut ids).unwrap_err().code(), "out_of_range");
+    }
+
+    #[test]
+    fn hold_adds_a_still_before_the_frame() {
+        let (mut t, mut ids) = timeline(&[("a", 0, 100)]);
+        let id = t.hold(40, 30, &mut ids).unwrap();
+        assert_eq!(
+            shape(&t),
+            ["c1 a 0..40", &format!("{id} a 40..41 muted length 30"), "c2 a 40..100"]
+        );
+        assert_eq!(t.len(), 130);
+        // At the end it holds the last frame.
+        t.hold(130, 10, &mut ids).unwrap();
+        assert_eq!(shape(&t).last().unwrap(), "c4 a 99..100 muted length 10");
+        // A one-frame hold is just the frame.
+        let (mut t, mut ids) = timeline(&[("a", 0, 100)]);
+        t.hold(0, 1, &mut ids).unwrap();
+        assert_eq!(t.clips[0].length, None);
+        assert_eq!(t.len(), 101);
     }
 
     #[test]

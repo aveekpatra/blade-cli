@@ -34,6 +34,8 @@ enum Ink {
     static let agent = Color(red: 0.40, green: 0.62, blue: 1.0)
     static let done = Color.white.opacity(0.28)
     static let playhead = Color.white
+    /// Voice lines: quiet, so the footage above stays the main thing.
+    static let voice = Color.white.opacity(0.13)
 
     static func of(_ note: Marker) -> Color {
         !note.isOpen ? done : note.byAgent ? agent : you

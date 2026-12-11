@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Marker, MarkerStatus, Project, Reply, Size, Source};
+use crate::model::{Anchor, Marker, MarkerStatus, Project, Reply, Size, Source, Voice};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
 use crate::timeline::{Clip, Timeline, format_speed};
 use crate::{Error, Result};
@@ -63,6 +63,28 @@ pub enum Op {
     Speed {
         ranges: Vec<Span>,
         speed: f64,
+    },
+    /// One speed for `range` so it lasts `length` frames.
+    Fit {
+        range: Span,
+        length: Frame,
+    },
+    /// Holds the frame at `at` still for `length` frames, before it.
+    Hold {
+        at: Frame,
+        length: Frame,
+    },
+    /// Lays a voice line under the picture.
+    Voice {
+        voice: Voice,
+    },
+    /// Places a voice line on other picture.
+    Revoice {
+        voice: String,
+        at: Anchor,
+    },
+    Unvoice {
+        voices: Vec<String>,
     },
     /// Several timeline edits as one change and one undo step.
     Batch {
@@ -122,6 +144,8 @@ impl Op {
                 | Op::Trim { .. }
                 | Op::Mute { .. }
                 | Op::Speed { .. }
+                | Op::Fit { .. }
+                | Op::Hold { .. }
                 | Op::Batch { .. }
                 | Op::Undo { .. }
                 | Op::Redo { .. }
@@ -539,6 +563,52 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
                 count(ranges.len(), "range"),
                 count(changed, "clip")
             )
+        }
+        Op::Fit { range, length } => {
+            let speed = p.timeline.fit(*range, *length, &mut p.ids)?;
+            format!(
+                "fit {} to {}s, {}",
+                format_range(*range, fps),
+                format_seconds(*length, fps),
+                format_speed(speed)
+            )
+        }
+        Op::Hold { at, length } => {
+            let id = p.timeline.hold(*at, *length, &mut p.ids)?;
+            format!(
+                "hold {id} at {}, +{}s",
+                format_time(*at, fps),
+                format_seconds(*length, fps)
+            )
+        }
+        Op::Voice { voice } => {
+            if p.voice(&voice.id).is_some() {
+                return Err(Error::BadArgs(format!("voice line `{}` already exists", voice.id)));
+            }
+            if voice.is_empty() {
+                return Err(Error::BadArgs(format!("voice line `{}` has no sound", voice.id)));
+            }
+            p.ids.voice = p.ids.voice.max(id_number(&voice.id));
+            p.voices.push(voice.clone());
+            format!("voice {} from {}, {}s", voice.id, voice.source, format_seconds(voice.len(), fps))
+        }
+        Op::Revoice { voice, at } => {
+            let v = p
+                .voices
+                .iter_mut()
+                .find(|v| &v.id == voice)
+                .ok_or_else(|| Error::NotFound(format!("no voice line `{voice}`")))?;
+            v.at = at.clone();
+            format!("voice {voice} moved")
+        }
+        Op::Unvoice { voices } => {
+            for id in voices {
+                if p.voice(id).is_none() {
+                    return Err(Error::NotFound(format!("no voice line `{id}`")));
+                }
+            }
+            p.voices.retain(|v| !voices.contains(&v.id));
+            format!("unvoice {}", voices.join(" "))
         }
         Op::Batch { ops } => {
             if let Some(op) = ops.iter().find(|op| !is_batchable(op)) {

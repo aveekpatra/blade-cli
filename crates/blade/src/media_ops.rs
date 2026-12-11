@@ -17,7 +17,7 @@ use blade_core::time::{Frame, Span, format_time, parse_delta, parse_time};
 use blade_core::{Error, Fps, Result};
 use blade_media::{
     Codec, Container, ExportPiece, ExportPlan, FrameRequest, MediaError, Quality, SheetRequest,
-    SheetTile, frames_for,
+    SheetTile, VoicePiece, frames_for,
 };
 use serde_json::{Value, json};
 
@@ -591,8 +591,34 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             Some(s) => s.parse::<Size>()?,
             None => project.size,
         };
+        // Voice lines under the range, cut to it.
+        let mut voices = Vec::new();
+        if !a.bool("no_audio") {
+            for v in &project.voices {
+                let Some(span) = project.voice_span(v) else {
+                    continue;
+                };
+                let (from, to) = (span.start.max(within.start), span.end.min(within.end));
+                if from >= to {
+                    continue;
+                }
+                let s = source(project, &v.source)?;
+                voices.push(VoicePiece {
+                    path: check_online(s)?,
+                    start: seconds(v.src_in + from - span.start, fps),
+                    end: seconds(v.src_in + to - span.start, fps),
+                    at: seconds(from - within.start, fps),
+                });
+            }
+        }
         let scaled = pieces.iter().any(ExportPiece::is_scaled);
-        let (codec, why) = pick_codec(a.str("codec").unwrap_or("auto"), &used, size, scaled)?;
+        let (codec, why) = pick_codec(
+            a.str("codec").unwrap_or("auto"),
+            &used,
+            size,
+            scaled,
+            !voices.is_empty(),
+        )?;
         let quality = match a.str("quality").unwrap_or("high") {
             "small" => Quality::Small,
             "medium" => Quality::Medium,
@@ -601,6 +627,7 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         let partial = PathBuf::from(format!("{}.partial", file.display()));
         let plan = ExportPlan {
             pieces,
+            voices,
             codec,
             quality,
             width: size.width,
@@ -694,9 +721,12 @@ fn pick_codec(
     sources: &[Source],
     size: Size,
     scaled: bool,
+    voices: bool,
 ) -> Result<(Codec, String)> {
     let mismatch = if scaled {
         Some("some clips play at another speed".to_string())
+    } else if voices {
+        Some("voice lines are mixed in".to_string())
     } else {
         copy_blocker(sources, size)
     };

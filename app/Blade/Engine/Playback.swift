@@ -37,14 +37,14 @@ final class Playback {
 
     /// Rebuilds the composition for a new timeline. The old item keeps
     /// playing until the new one is ready.
-    func load(_ project: ProjectState) {
+    func load(_ project: ProjectState, voices: [TimelineIndex.PlacedVoice] = []) {
         building?.cancel()
         fps = project.fps
         observe(fps)
         let started = CACurrentMediaTime()
         let length = project.length
         building = Task {
-            let composition = try? await builder.build(project)
+            let composition = try? await builder.build(project, voices: voices)
             guard !Task.isCancelled else { return }
             defer { building = nil }
             guard let composition, let store else { return }

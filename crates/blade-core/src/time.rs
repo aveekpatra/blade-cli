@@ -12,7 +12,7 @@ use crate::{Error, Result};
 pub type Frame = i64;
 
 const TIME_HELP: &str = "Use seconds (12.5), clock time (1:02.5), a frame (f1875), \
-    a marker or clip (m3, c4.end), start or end, with an optional offset (+10f, -0.5s).";
+    a marker, clip or voice line (m3, c4.end, v2), start or end, with an optional offset (+10f, -0.5s).";
 
 /// Frame rate as a fraction, like 30000/1001. Stored as text in project.json.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -163,7 +163,8 @@ impl From<Span> for (Frame, Frame) {
 pub trait Anchors {
     /// One past the last frame of the timeline.
     fn end(&self) -> Frame;
-    /// Where a marker (`m3`) or clip (`c4`) is on the timeline, if it is on it.
+    /// Where a marker (`m3`), clip (`c4`) or voice line (`v2`) is on the
+    /// timeline, if it is on it.
     fn span(&self, id: &str) -> Option<Span>;
 }
 
@@ -293,10 +294,12 @@ fn is_frame_number(text: &str) -> bool {
     text.len() > 1 && text.starts_with('f') && text[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `m3`, `c4`, `c4.end`.
+/// `m3`, `c4`, `c4.end`, `v2`.
 fn is_id(text: &str) -> bool {
     let core = text.strip_suffix(".end").unwrap_or(text);
-    core.len() > 1 && core.starts_with(['m', 'c']) && core[1..].bytes().all(|b| b.is_ascii_digit())
+    core.len() > 1
+        && core.starts_with(['m', 'c', 'v'])
+        && core[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
 /// `12`, `12.5`, `1:02.5`, `1:02:03.25` as microseconds.

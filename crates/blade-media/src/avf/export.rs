@@ -22,7 +22,7 @@ use objc2_av_foundation::{
     AVMediaTypeVideo, AVMutableComposition, AVMutableCompositionTrack, AVMutableVideoComposition,
     AVMutableVideoCompositionInstruction, AVMutableVideoCompositionLayerInstruction,
     AVVideoAllowFrameReorderingKey, AVVideoAverageBitRateKey, AVVideoCodecKey,
-    AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCompositionInstructionProtocol,
+    AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCompositionInstructionProtocol,
     AVVideoCompressionPropertiesKey, AVVideoEncoderSpecificationKey,
     AVVideoExpectedSourceFrameRateKey, AVVideoHeightKey, AVVideoMaxKeyFrameIntervalDurationKey,
     AVVideoProfileLevelH264HighAutoLevel, AVVideoProfileLevelKey, AVVideoWidthKey,
@@ -32,7 +32,7 @@ use objc2_core_media::{CMTime, CMTimeRange, kCMTimeZero};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL, ns_string};
 
 use super::source::{Source, display_size, ns_error, seconds};
-use crate::{Codec, Container, ExportPiece, ExportPlan, MediaError, Quality, Result};
+use crate::{Codec, Container, ExportPiece, ExportPlan, MediaError, Quality, Result, VoicePiece};
 
 /// How often progress is reported.
 const POLL: Duration = Duration::from_millis(100);
@@ -65,12 +65,18 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
             "a copy cannot change speed. Export with --codec h264".into(),
         ));
     }
+    if plan.codec == Codec::Copy && plan.audio && !plan.voices.is_empty() {
+        return Err(MediaError::Media(
+            "a copy cannot mix in voice lines. Export with --codec h264".into(),
+        ));
+    }
     let pieces = merge(&plan.pieces);
     // One Source per file, however many pieces come from it.
     let mut sources: HashMap<PathBuf, Source> = HashMap::new();
-    for piece in &pieces {
-        if !sources.contains_key(&piece.path) {
-            sources.insert(piece.path.clone(), Source::open(&piece.path)?);
+    let voice_paths = plan.voices.iter().map(|v| &v.path);
+    for path in pieces.iter().map(|p| &p.path).chain(voice_paths) {
+        if !sources.contains_key(path) {
+            sources.insert(path.clone(), Source::open(path)?);
         }
     }
     let composition = unsafe { AVMutableComposition::composition() };
@@ -82,7 +88,10 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
         std::fs::remove_file(&plan.out)
             .map_err(|e| MediaError::Media(format!("{}: {e}", plan.out.display())))?;
     }
-    if matches!(plan.codec, Codec::H264 | Codec::Hevc) {
+    // The writer mixes every audio track into one; the ProRes export session
+    // would keep each voice track as a stream of its own.
+    let mix_voices = plan.audio && !plan.voices.is_empty();
+    if matches!(plan.codec, Codec::H264 | Codec::Hevc) || (plan.codec == Codec::ProRes && mix_voices) {
         return encode(&composition, plan, &placed, progress);
     }
     let session = session(&composition, plan, &placed)?;
@@ -180,6 +189,9 @@ fn build<'a>(
             at,
         });
     }
+    if plan.audio {
+        lay_voices(composition, &plan.voices, sources, seconds(cursor))?;
+    }
     // An empty audio track can make the export fail; leave it out instead.
     if let (Some(audio), false) = (&audio, any_audio) {
         unsafe { composition.removeTrack(audio) };
@@ -191,6 +203,47 @@ fn build<'a>(
         unsafe { video.setPreferredTransform(first.preferredTransform()) };
     }
     Ok(placed)
+}
+
+/// Lays voice lines on audio tracks of their own, as few as hold them
+/// without overlap: a line goes on the first track that has ended by the
+/// time it starts, after empty time up to its start. Lines stop at `end`,
+/// the end of the picture: past it there is nothing to compose.
+fn lay_voices(
+    composition: &AVMutableComposition,
+    voices: &[VoicePiece],
+    sources: &HashMap<PathBuf, Source>,
+    end: f64,
+) -> Result<()> {
+    let mut tracks: Vec<(Retained<AVMutableCompositionTrack>, CMTime)> = Vec::new();
+    for voice in voices {
+        let source = &sources[&voice.path];
+        let Some(sound) = source.audio.as_deref() else {
+            continue;
+        };
+        let length = (voice.end - voice.start).min(end - voice.at);
+        if length <= 0.0 {
+            continue;
+        }
+        let from = source.time_at(voice.start);
+        let to = source.time_at(voice.start + length);
+        let range = unsafe { CMTimeRange::new(from, to.subtract(from)) };
+        let at = unsafe { CMTime::new((voice.at * SCALE_TIMESCALE).round() as i64, SCALE_TIMESCALE as i32) };
+        let lane = match tracks.iter().position(|(_, end)| seconds(*end) <= voice.at + 1e-6) {
+            Some(i) => i,
+            None => {
+                tracks.push((add_track(composition, unsafe { AVMediaTypeAudio })?, unsafe { CMTime::new(0, 1) }));
+                tracks.len() - 1
+            }
+        };
+        let (track, end) = &mut tracks[lane];
+        if seconds(at) > seconds(*end) {
+            unsafe { track.insertEmptyTimeRange(CMTimeRange::new(*end, at.subtract(*end))) };
+        }
+        unsafe { track.insertTimeRange_ofTrack_atTime_error(range, sound, at) }.map_err(|e| ns_error(&e))?;
+        *end = unsafe { at.add(range.duration) };
+    }
+    Ok(())
 }
 
 fn add_track(
@@ -459,6 +512,15 @@ fn video_settings(
     placed: &[Placed],
     fast: bool,
 ) -> Result<Retained<NSDictionary<NSString, AnyObject>>> {
+    if plan.codec == Codec::ProRes {
+        // ProRes 422 has no bit rate or keyframe settings to tune.
+        let (width, height) = (int(plan.width as i64), int(plan.height as i64));
+        return Ok(settings(&[
+            (key(unsafe { AVVideoCodecKey })?, key(unsafe { AVVideoCodecTypeAppleProRes422 })?),
+            (key(unsafe { AVVideoWidthKey })?, &width),
+            (key(unsafe { AVVideoHeightKey })?, &height),
+        ]));
+    }
     let codec = unsafe {
         match plan.codec {
             Codec::Hevc => AVVideoCodecTypeHEVC,
@@ -592,13 +654,18 @@ fn encode(
         };
         Retained::into_super(output)
     };
-    let audio_track = if plan.audio {
-        composition_track(composition, unsafe { AVMediaTypeAudio })?
+    // Every audio track: the clips' sound and the voice lines, mixed.
+    let audio_tracks: Vec<Retained<AVMutableCompositionTrack>> = if plan.audio {
+        let kind = unsafe { AVMediaTypeAudio }
+            .ok_or_else(|| MediaError::Media("AVFoundation media type missing".into()))?;
+        #[allow(deprecated)]
+        unsafe { composition.tracksWithMediaType(kind) }.to_vec()
     } else {
-        None
+        Vec::new()
     };
-    let audio_output: Option<Retained<AVAssetReaderOutput>> = audio_track.map(|track| {
-        let tracks = NSArray::from_slice(&[&**track as &AVAssetTrack]);
+    let audio_output: Option<Retained<AVAssetReaderOutput>> = (!audio_tracks.is_empty()).then(|| {
+        let refs: Vec<&AVAssetTrack> = audio_tracks.iter().map(|t| &****t).collect();
+        let tracks = NSArray::from_slice(&refs);
         let output = unsafe {
             AVAssetReaderAudioMixOutput::assetReaderAudioMixOutputWithAudioTracks_audioSettings(
                 &tracks,
@@ -641,10 +708,12 @@ fn encode(
     };
     let mut pumps = vec![(video_output, video_input, true)];
     if let Some(output) = audio_output {
+        // ProRes keeps its sound uncompressed, like the ProRes preset.
+        let sound = if plan.codec == Codec::ProRes { pcm_settings() } else { aac_settings() };
         let input = unsafe {
             AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
                 key(AVMediaTypeAudio)?,
-                Some(&aac_settings()),
+                Some(&sound),
             )
         };
         pumps.push((output, input, false));
@@ -729,8 +798,13 @@ fn encode(
 
     // Stretching sound for a piece at another speed leaves a short tail past
     // the end. The output ends where the timeline does.
-    if plan.pieces.iter().any(ExportPiece::is_scaled) {
-        unsafe { writer.endSessionAtSourceTime(composition.duration()) };
+    if plan.pieces.iter().any(ExportPiece::is_scaled) || !plan.voices.is_empty() {
+        let video = composition_track(composition, unsafe { AVMediaTypeVideo })?;
+        let end = video.map_or(unsafe { composition.duration() }, |t| unsafe {
+            let range = t.timeRange();
+            range.start.add(range.duration)
+        });
+        unsafe { writer.endSessionAtSourceTime(end) };
     }
     let (done, finished) = mpsc::channel::<()>();
     let handler = RcBlock::new(move || {

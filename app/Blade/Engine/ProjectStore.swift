@@ -136,7 +136,7 @@ final class ProjectStore {
         if case .live = mode {
             let playback = Playback(store: self)
             self.playback = playback
-            playback.load(project)
+            playback.load(project, voices: index.voices)
         }
     }
 
@@ -191,8 +191,8 @@ final class ProjectStore {
             show(Activity(who: last.agent ?? "agent", text: last.summary))
             flashCuts(newCuts(from: old, to: next))
         }
-        if old.timeline != next.timeline || old.sources != next.sources {
-            playback?.load(next)
+        if old.timeline != next.timeline || old.sources != next.sources || old.lines != next.lines {
+            playback?.load(next, voices: index.voices)
         }
     }
 
@@ -594,13 +594,17 @@ enum Demo {
             Source(id: "s1", name: "IMG_0412.MOV", path: "/Users/me/Movies/IMG_0412.MOV", frames: 5400, status: "ok"),
             Source(id: "s2", name: "IMG_0413.MOV", path: "/Users/me/Movies/IMG_0413.MOV", frames: 1800, status: "ok"),
             Source(id: "s3", name: "IMG_0415.MOV", path: "/Users/me/Movies/IMG_0415.MOV", frames: 2700, status: "ok"),
-        ]
+        ] + ["01-intro", "02-open-settings", "03-pick-a-theme", "04-wrap-up", "05-thanks", "06-outtake"].enumerated().map { i, name in
+            Source(id: "s\(i + 4)", name: "\(name).mp3", path: "/Users/me/Voiceover/\(name).mp3", frames: 600, status: "ok")
+        }
         let timeline = [
             // Slowed to half speed.
             Clip(id: "c1", source: "s1", srcIn: 90, srcOut: 276, muted: nil, stretched: 372),
             Clip(id: "c5", source: "s2", srcIn: 0, srcOut: 229, muted: true),
             Clip(id: "c3", source: "s1", srcIn: 462, srcOut: 2280, muted: nil),
             Clip(id: "c7", source: "s3", srcIn: 120, srcOut: 1500, muted: nil),
+            // Its last frame held for 5 s.
+            Clip(id: "c9", source: "s3", srcIn: 1499, srcOut: 1500, muted: true, stretched: 150),
             // Twice as fast.
             Clip(id: "c8", source: "s1", srcIn: 3000, srcOut: 5400, muted: nil, stretched: 1200),
         ]
@@ -616,24 +620,46 @@ enum Demo {
             Marker(id: "m4", at: Anchor(source: "s1", frame: 4100), last: nil, text: "Is this the take you want for the ending?",
                    by: "agent", agent: "claude", status: "open", thread: nil, rev: 14, seen: nil),
         ]
+        // A voiceover: lines 2 and 3 overlap, 5 runs past the end and is cut
+        // short, and 6 starts on picture that was cut, so it is off the timeline.
+        let voices = [
+            Voice(id: "v1", source: "s4", srcIn: 0, srcOut: 252, at: Anchor(source: "s1", frame: 100)),
+            Voice(id: "v2", source: "s5", srcIn: 0, srcOut: 420, at: Anchor(source: "s1", frame: 700)),
+            Voice(id: "v3", source: "s6", srcIn: 0, srcOut: 360, at: Anchor(source: "s1", frame: 1000)),
+            Voice(id: "v4", source: "s7", srcIn: 0, srcOut: 300, at: Anchor(source: "s3", frame: 900)),
+            Voice(id: "v5", source: "s8", srcIn: 0, srcOut: 330, at: Anchor(source: "s1", frame: 5000)),
+            Voice(id: "v6", source: "s9", srcIn: 0, srcOut: 200, at: Anchor(source: "s2", frame: 1000)),
+        ]
         return ProjectState(name: "trip", fps: fps, size: Size(width: 1920, height: 1080), rev: 15,
-                            sources: sources, timeline: timeline, markers: markers)
+                            sources: sources, timeline: timeline, markers: markers, voices: voices)
     }()
 
     /// A long project for measuring the timeline: 1,000 clips from three
-    /// sources and 100 notes. `BLADE_STATE=big`.
+    /// sources, 100 notes and 40 voice lines. `BLADE_STATE=big`.
     static let big: ProjectState = {
         let ids = ["s1", "s2", "s3"]
         let sources = ids.enumerated().map { i, id in
             Source(id: id, name: "IMG_04\(20 + i).MOV", path: "/Users/me/Movies/IMG_04\(20 + i).MOV", frames: 60_000, status: "ok")
+        } + (0..<40).map { i in
+            Source(id: "s\(i + 4)", name: String(format: "%02d-step.mp3", i + 1), path: "/Users/me/Voiceover/\(i + 1).mp3", frames: 900, status: "ok")
         }
         let timeline = (0..<1000).map { i in
             let start = (i * 7919) % 59_000
             let frames = 30 + (i * 37) % 90
             // A few clips at other speeds: 2x, 0.5x and 1.5x.
             let stretched: Int? = i % 50 == 7 ? frames / 2 : i % 50 == 23 ? frames * 2 : i % 50 == 41 ? frames * 2 / 3 : nil
+            // And a few held frames.
+            if i % 50 == 31 {
+                return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + 1, muted: true, stretched: frames)
+            }
             return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + frames,
                         muted: i % 11 == 0 ? true : nil, stretched: stretched)
+        }
+        // One line every 25 clips, some long enough to overlap the next.
+        let voices = (0..<40).map { i in
+            let clip = timeline[i * 25 + 2]
+            return Voice(id: "v\(i + 1)", source: "s\(i + 4)", srcIn: 0, srcOut: 150 + (i * 97) % 600,
+                         at: Anchor(source: clip.source, frame: clip.srcIn))
         }
         let markers = (0..<100).map { i in
             let clip = timeline[i * 10 + 3]
@@ -644,7 +670,7 @@ enum Demo {
                           status: i % 3 == 0 ? "done" : "open", thread: nil, rev: 1, seen: nil)
         }
         return ProjectState(name: "big", fps: Fps(30000, 1001), size: Size(width: 1920, height: 1080), rev: 1,
-                            sources: sources, timeline: timeline, markers: markers)
+                            sources: sources, timeline: timeline, markers: markers, voices: voices)
     }()
 
     /// Stand-in footage colors until filmstrips load. Muted, like real footage.

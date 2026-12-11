@@ -81,9 +81,35 @@ Splitting a clip at another speed splits its source at the source frame that sho
 
 Trim on a clip at another speed moves its edges in source frames, as always, and keeps the speed: the length grows or shrinks by the frames added or dropped, divided by the speed and rounded.
 
+## Fit
+
+`fit <range> <length>` sets one speed for the frames in the range so they last exactly `<length>`. The length is a time, like `8.4s` or `f252`, or a voice line, whose length it takes: `fit v3..v4 v3` makes the picture from where line 3 starts to where line 4 starts last exactly as long as line 3, so line 4 starts as line 3 ends.
+
+The speed is the range's source frames divided by the length. It must fall between 0.1x and 32x; past that the error says to cut more or to `hold`. Each clip's length is rounded so the range adds up to the length exactly.
+
+## Hold
+
+`hold <time> <length>` holds the frame at the time still for `<length>`, before it. It adds a clip of that one source frame, muted, so later clips and voice lines move right by the length. `hold end 2s` holds the last frame, for a line that runs past the end. A held frame is a clip like any other: delete it to take the hold out.
+
+## Voiceover
+
+`voice <files>... [--at <time>] [--gap <time>]` imports sound files and lays them under the picture as voice lines, one after another. The first starts at `--at`, or where the last voice line ends, or at the start. Each next one starts `--gap` after the last ends, default 0. A line must start on a frame of picture.
+
+`voice v3 --at <time>` places line 3 somewhere else. `unvoice v3...` takes lines out; their files stay in the project. `voices` lists the lines with where they play and what they say.
+
+The usual way to cut a recording to a voiceover:
+
+1. One sound file per line of the script, so each line can be placed on its own.
+2. `voice` the lines, `voices` to read them, and `find` for the moment on screen each line talks about.
+3. `voice v3 --at <that moment>` for each line, from the first to the last.
+4. Cut what no line needs, and `fit` the picture between lines to their lengths, so each line ends as the next begins.
+5. `voices` again: it flags lines that overlap, run past the end, or were cut.
+
+Voice line edits do not go through undo, the same as markers: `voice --at` and `unvoice` change them back. Fit and hold do.
+
 ## Undo, redo and restore
 
-Undo steps back through timeline edits: split, delete, keep, move, copy, insert, trim, mute, speed, the timeline part of `add`, and batches. It does not touch markers or the list of sources. Undoing a cut never deletes the person's comment about it. Markers have their own delete.
+Undo steps back through timeline edits: split, delete, keep, move, copy, insert, trim, mute, speed, fit, hold, the timeline part of `add`, and batches. It does not touch markers or the list of sources. Undoing a cut never deletes the person's comment about it. Markers have their own delete.
 
 Undo and redo are changes too. `undo` adds a journal entry that sets the timeline back to what it was before the last edit. Nothing is removed from the journal, so any past revision can be brought back with `blade restore <rev>`, which is itself an undoable edit.
 
@@ -114,7 +140,7 @@ While an agent works, it holds the timeline, the way an agent in ego-browser hol
 - While an agent holds it, the person can watch, play, scrub, select and leave notes, but timeline edits answer `locked`. The app frames the window in blue, says who is working and on what, and offers Take Over (Cmd-.).
 - Taking over gives the hold to the person for 2 minutes after their last edit. Agents can still read, but their edits answer `taken_over` until the person hands back (Cmd-Return) or the hold lapses. An agent that gets `taken_over` stops and asks the person.
 - The hold lives in the engine's memory. A restart frees it. Notes, exports and `status` are never held up.
-- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `speed`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
+- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `speed`, `fit`, `hold`, `voice`, `unvoice`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
 
 ## Safety options
 

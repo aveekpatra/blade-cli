@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use blade_media::{
     Avf, Codec, Container, ExportPiece, ExportPlan, FrameRequest, MediaBackend, MediaError,
-    Quality, SheetRequest, SheetTile,
+    Quality, SheetRequest, SheetTile, VoicePiece,
 };
 
 /// Test clips, made once per test run.
@@ -439,6 +439,7 @@ fn two_pieces(clips: &Clips, codec: Codec, name: &str) -> ExportPlan {
     };
     ExportPlan {
         pieces: vec![piece(3.0, 4.5, false), piece(0.5, 1.5, true)],
+        voices: vec![],
         codec,
         quality: Quality::High,
         width: 1280,
@@ -509,6 +510,45 @@ fn export_h264_at_other_speeds() {
     // A copy cannot change speed.
     plan.codec = Codec::Copy;
     plan.out = clips.dir.join("speed-copy.mp4");
+    assert!(Avf.export(&plan, &|_| true).is_err());
+}
+
+#[test]
+fn export_mixes_voice_lines() {
+    let Some(clips) = clips() else { return };
+    for (codec, name) in [(Codec::H264, "voice.mp4"), (Codec::ProRes, "voice.mov")] {
+        let mut plan = two_pieces(clips, codec, name);
+        if codec == Codec::ProRes {
+            plan.container = Container::Mov;
+        }
+        // The picture's own sound is off; two overlapping lines and one past
+        // the end of the picture (2.5 s), which the output cuts short.
+        plan.pieces.iter_mut().for_each(|p| p.muted = true);
+        let voice = |start: f64, end: f64, at: f64| VoicePiece {
+            path: clips.landscape.clone(),
+            start,
+            end,
+            at,
+        };
+        plan.voices = vec![voice(0.0, 1.0, 0.2), voice(2.0, 3.0, 0.8), voice(4.0, 5.0, 2.0)];
+        Avf.export(&plan, &|_| true).unwrap();
+        let got = duration(&plan.out);
+        assert!((got - 2.5).abs() <= 1.0 / 30.0 + 1e-3, "{codec:?} export is {got} s, not 2.5");
+        let streams = ffprobe(&plan.out, "stream=codec_type");
+        assert_eq!(
+            streams.lines().filter(|c| *c == "audio").count(),
+            1,
+            "{codec:?} streams {streams:?}"
+        );
+    }
+    // A copy cannot mix them in.
+    let mut plan = two_pieces(clips, Codec::Copy, "voice-copy.mp4");
+    plan.voices = vec![VoicePiece {
+        path: clips.landscape.clone(),
+        start: 0.0,
+        end: 1.0,
+        at: 0.0,
+    }];
     assert!(Avf.export(&plan, &|_| true).is_err());
 }
 
