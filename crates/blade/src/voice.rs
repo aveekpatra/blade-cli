@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use blade_core::edit::Op;
-use blade_core::model::{Project, Source, Voice};
+use blade_core::model::{Mix, Project, Source, Voice};
 use blade_core::protocol::Request;
 use blade_core::time::{Frame, Span, format_range, format_seconds, format_time, parse_delta};
 use blade_core::{Error, Fps, Result};
@@ -41,13 +41,59 @@ pub fn length(p: &Project, text: &str) -> Result<Frame> {
     Ok(frames)
 }
 
+/// `-18dB`, `-18`, `-18 db`.
+fn decibels(text: &str) -> Result<f32> {
+    let t = text.trim().to_ascii_lowercase();
+    let n = t.strip_suffix("db").unwrap_or(&t).trim();
+    n.parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| Error::BadArgs(format!("`{text}` is not a level. Write it like -18dB")))
+}
+
+/// `1s`, `0.5`, `500ms`: seconds.
+fn seconds_of(text: &str) -> Result<f64> {
+    let t = text.trim().to_ascii_lowercase();
+    let (n, scale) = match t.strip_suffix("ms") {
+        Some(n) => (n, 0.001),
+        None => (t.strip_suffix('s').unwrap_or(&t), 1.0),
+    };
+    n.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v * scale)
+        .ok_or_else(|| Error::BadArgs(format!("`{text}` is not a time. Write it like 1.5s")))
+}
+
+/// The lane and level flags of `blade voice`.
+fn mix_of(a: &Args) -> Result<Mix> {
+    let mix = Mix {
+        lane: a.u64("lane").map(|l| l as u32),
+        volume: a.str("volume").map(decibels).transpose()?,
+        duck: a.str("duck").map(decibels).transpose()?,
+        fade_in: a.str("fade_in").map(seconds_of).transpose()?,
+        fade_out: a.str("fade_out").map(seconds_of).transpose()?,
+        repeat: if a.bool("repeat") {
+            Some(true)
+        } else if a.bool("no_loop") {
+            Some(false)
+        } else {
+            None
+        },
+    };
+    mix.check()?;
+    Ok(mix)
+}
+
 /// `blade voice <files>... [--at] [--gap]` lays files under the picture;
 /// `blade voice <v> --at <time>` places one line somewhere else.
 pub fn voice(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     let items = a.list("items");
     let shared = engine.pick(req.project.as_deref())?;
+    let mix = mix_of(a)?;
     if items.iter().all(|i| is_voice_id(i)) {
-        return revoice(engine, req, &shared, &items, a.str("at"));
+        return change(engine, req, &shared, &items, a.str("at"), mix);
     }
     if items.iter().any(|i| is_voice_id(i)) {
         return Err(Error::BadArgs(
@@ -80,11 +126,13 @@ pub fn voice(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
         Some(g) => parse_delta(g, fps)?,
         None => 0,
     };
+    let lane = mix.lane.unwrap_or(1);
     let mut cursor = match a.str("at") {
         Some(t) => time(project, t)?,
         None => project
             .voices
             .iter()
+            .filter(|v| v.lane == lane)
             .filter_map(|v| project.voice_span(v))
             .map(|s| s.end)
             .max()
@@ -110,13 +158,20 @@ pub fn voice(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             ))
         })?;
         next += 1;
-        let voice = Voice {
+        let mut voice = Voice {
             id: format!("v{next}"),
             source: source.id.clone(),
             src_in: 0,
             src_out: source.frames,
             at,
+            lane: 1,
+            volume: 0.0,
+            duck: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            repeat: false,
         };
+        mix.apply(&mut voice);
         cursor += voice.len() + gap;
         ops.push(Op::Voice { voice });
     }
@@ -130,29 +185,51 @@ pub fn voice(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     Ok(json!({ "text": lines.join("\n") }))
 }
 
-fn revoice(
+/// `blade voice v3 --at <time>` places a line; `blade voice v3 v4
+/// --volume -18dB` and the other lane and level flags change lines.
+fn change(
     engine: &Arc<Engine>,
     req: &Request,
     shared: &Shared,
     ids: &[String],
     at: Option<&str>,
+    mix: Mix,
 ) -> Result<Value> {
-    let [id] = ids else {
-        return Err(Error::BadArgs("place one voice line at a time".into()));
-    };
-    let at = at.ok_or_else(|| Error::BadArgs(format!("where to? blade voice {id} --at <time>")))?;
-    crate::commands::commit(engine, req, shared, |p| {
-        p.voice(id)
-            .ok_or_else(|| Error::NotFound(format!("no voice line `{id}`. List them: blade voices")))?;
-        let t = time(p, at)?;
-        let anchor = p
-            .anchor_at(t)
-            .ok_or_else(|| Error::OutOfRange("a voice line starts on a frame of picture, not past the end".into()))?;
-        Ok(Op::Revoice {
-            voice: id.clone(),
-            at: anchor,
-        })
-    })
+    if at.is_none() && mix.is_empty() {
+        let id = &ids[0];
+        return Err(Error::BadArgs(format!(
+            "what should change? blade voice {id} --at <time>, or --lane, --volume, --duck, --fade-in, --fade-out, --loop"
+        )));
+    }
+    let mut lines = Vec::new();
+    if let Some(at) = at {
+        let [id] = ids else {
+            return Err(Error::BadArgs("place one voice line at a time".into()));
+        };
+        let answer = crate::commands::commit(engine, req, shared, |p| {
+            p.voice(id)
+                .ok_or_else(|| Error::NotFound(format!("no voice line `{id}`. List them: blade voices")))?;
+            let t = time(p, at)?;
+            let anchor = p
+                .anchor_at(t)
+                .ok_or_else(|| Error::OutOfRange("a voice line starts on a frame of picture, not past the end".into()))?;
+            Ok(Op::Revoice {
+                voice: id.clone(),
+                at: anchor,
+            })
+        })?;
+        lines.extend(answer["text"].as_str().map(String::from));
+    }
+    if !mix.is_empty() {
+        let answer = crate::commands::commit(engine, req, shared, |_| {
+            Ok(Op::Mix {
+                voices: ids.to_vec(),
+                mix: mix.clone(),
+            })
+        })?;
+        lines.extend(answer["text"].as_str().map(String::from));
+    }
+    Ok(json!({ "text": lines.join("\n") }))
 }
 
 /// `blade unvoice <v>...`.
@@ -165,6 +242,9 @@ pub fn unvoice(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
 /// A voice line with where it plays and its file.
 pub struct Placed {
     pub id: String,
+    pub lane: u32,
+    /// Its lane and level, in words, or empty when it is plain on lane 1.
+    pub mix: String,
     /// On the timeline; the end can be past the end of the picture.
     pub span: Span,
     pub src_in: Frame,
@@ -185,14 +265,37 @@ pub fn placed(project: &Project) -> Result<(Vec<Placed>, Vec<&Voice>)> {
         let source = crate::commands::source(project, &v.source)?.clone();
         on.push(Placed {
             id: v.id.clone(),
+            lane: v.lane,
+            mix: mix_text(v),
             span,
             src_in: v.src_in,
             path: check_online(&source)?,
             source,
         });
     }
-    on.sort_by_key(|v| (v.span.start, v.span.end));
+    on.sort_by_key(|v| (v.lane, v.span.start, v.span.end));
     Ok((on, off))
+}
+
+/// `lane 2, -18dB, -10dB under other lanes, fades 1s 2s, loops`.
+fn mix_text(v: &Voice) -> String {
+    let mut parts = Vec::new();
+    if v.lane != 1 {
+        parts.push(format!("lane {}", v.lane));
+    }
+    if v.volume != 0.0 {
+        parts.push(format!("{}dB", v.volume));
+    }
+    if v.duck != 0.0 {
+        parts.push(format!("{}dB under other lanes", v.duck));
+    }
+    if v.fade_in != 0.0 || v.fade_out != 0.0 {
+        parts.push(format!("fades {}s {}s", v.fade_in, v.fade_out));
+    }
+    if v.repeat {
+        parts.push("loops".into());
+    }
+    parts.join(", ")
 }
 
 /// What a voice line says, from its transcript, if it has been read.
@@ -233,6 +336,7 @@ pub fn voices(engine: &Arc<Engine>, req: &Request, _a: &Args) -> Result<Value> {
     for (i, v) in on.iter().enumerate() {
         let mut notes = Vec::new();
         if let Some(prev) = i.checked_sub(1).map(|j| &on[j])
+            && prev.lane == v.lane
             && prev.span.end > v.span.start
         {
             notes.push(format!(
@@ -246,17 +350,18 @@ pub fn voices(engine: &Arc<Engine>, req: &Request, _a: &Args) -> Result<Value> {
         }
         let text = said(engine, &name, v, fps);
         out.push(format!(
-            "{}  {}  {:>7}  {}{}{}",
+            "{}  {}  {:>7}  {}{}{}{}",
             v.id,
             format_range(v.span, fps),
             format_seconds(v.span.len(), fps),
             v.source.name,
+            if v.mix.is_empty() { String::new() } else { format!("  [{}]", v.mix) },
             text.as_ref().map(|t| format!("  \"{}\"", short(t, 80))).unwrap_or_default(),
             if notes.is_empty() { String::new() } else { format!("  ({})", notes.join(", ")) }
         ));
         rows.push(json!({
             "id": v.id, "range": format_range(v.span, fps), "seconds": format_seconds(v.span.len(), fps),
-            "file": v.source.name, "text": text, "problems": notes,
+            "file": v.source.name, "text": text, "problems": notes, "lane": v.lane, "mix": v.mix,
         }));
     }
     for (id, len, file) in &off {
@@ -285,18 +390,36 @@ pub fn status_line(project: &Project) -> Option<String> {
     }
     let fps = project.fps;
     let end = project.timeline.len();
-    let mut spans: Vec<Span> = project.voices.iter().filter_map(|v| project.voice_span(v)).collect();
-    spans.sort_by_key(|s| s.start);
+    let mut spans: Vec<(u32, Span)> = project
+        .voices
+        .iter()
+        .filter_map(|v| project.voice_span(v).map(|s| (v.lane, s)))
+        .collect();
+    spans.sort_by_key(|(lane, s)| (*lane, s.start));
     let cut = project.voices.len() - spans.len();
-    let overlaps = spans.windows(2).filter(|w| w[0].end > w[1].start).count();
-    let past = spans.iter().filter(|s| s.end > end).count();
-    let total: Frame = project.voices.iter().map(Voice::len).sum();
+    let overlaps = spans.windows(2).filter(|w| w[0].0 == w[1].0 && w[0].1.end > w[1].1.start).count();
+    let past = spans.iter().filter(|(_, s)| s.end > end).count();
+    // A looping line counts for the time it plays, not its file.
+    let total: Frame = project
+        .voices
+        .iter()
+        .map(|v| match (v.repeat, project.voice_span(v)) {
+            (true, Some(span)) => span.len(),
+            _ => v.len(),
+        })
+        .sum();
+    let mut lanes: Vec<u32> = project.voices.iter().map(|v| v.lane).collect();
+    lanes.sort_unstable();
+    lanes.dedup();
     let mut text = format!(
         "{} line{}, {}s",
         project.voices.len(),
         if project.voices.len() == 1 { "" } else { "s" },
         format_seconds(total, fps)
     );
+    if lanes.len() > 1 {
+        text.push_str(&format!(" on {} lanes", lanes.len()));
+    }
     for (n, what) in [(overlaps, "overlapping"), (past, "past the end"), (cut, "cut")] {
         if n > 0 {
             text.push_str(&format!(", {n} {what}"));

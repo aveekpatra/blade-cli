@@ -348,17 +348,40 @@ pub enum Command {
     /// Hold the frame at a time still for a length, before it. `hold end 2s`
     /// holds the last frame.
     Hold { at: String, length: String },
-    /// Lay sound files under the picture as voice lines, one after another,
-    /// or place a voice line (v3) somewhere else with --at.
+    /// Lay sound files under the picture as audio lines (voice, music,
+    /// effects), one after another on a lane. Or change lines already laid
+    /// (v3): place one with --at, or set the lane and level of several.
+    #[command(visible_alias = "sound")]
     Voice {
         #[arg(required = true)]
         items: Vec<String>,
-        /// Where the first line starts. Default: where the last line ends.
+        /// Where the first line starts. Default: where the lane's last line ends.
         #[arg(long)]
         at: Option<String>,
         /// Time between lines, like 0.3s.
         #[arg(long)]
         gap: Option<String>,
+        /// Lane, from 1. Voice on 1, music on 2 is the usual layout.
+        #[arg(long)]
+        lane: Option<u32>,
+        /// Level, like -18dB. 0dB is the file as it is.
+        #[arg(long, allow_hyphen_values = true)]
+        volume: Option<String>,
+        /// How much it drops while a line on another lane plays, like -10dB.
+        #[arg(long, allow_hyphen_values = true)]
+        duck: Option<String>,
+        /// Fade in over a time, like 1s.
+        #[arg(long)]
+        fade_in: Option<String>,
+        /// Fade out over a time, like 2s.
+        #[arg(long)]
+        fade_out: Option<String>,
+        /// Repeat the line until the end of the picture.
+        #[arg(long = "loop", conflicts_with = "no_loop")]
+        repeat: bool,
+        /// Stop repeating.
+        #[arg(long)]
+        no_loop: bool,
     },
     /// Take voice lines out. Their files stay in the project.
     Unvoice {
@@ -367,6 +390,9 @@ pub enum Command {
     },
     /// The voice lines: where each plays, how long, and what it says.
     Voices,
+    /// Every join where the picture does not carry on, with how much of the
+    /// picture jumps across it.
+    Cuts { range: Option<String> },
     /// Play ranges faster or slower: 2x, 0.5x, 150%. 1x is normal speed.
     Speed {
         speed: String,

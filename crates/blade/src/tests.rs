@@ -154,13 +154,25 @@ impl MediaBackend for FakeMedia {
     fn peaks(&self, _: &Path, _: &Path) -> blade_media::Result<()> {
         Err(MediaError::NotImplemented("peaks"))
     }
+    /// Close frames of one file barely change; far ones jump; another
+    /// file is a new screen.
+    fn jumps(&self, joins: &[blade_media::Join]) -> blade_media::Result<Vec<f32>> {
+        Ok(joins
+            .iter()
+            .map(|j| match (j.before.0 == j.after.0, (j.before.1 - j.after.1).abs()) {
+                (true, d) if d < 0.1 => 0.0005,
+                (true, _) => 0.05,
+                (false, _) => 0.5,
+            })
+            .collect())
+    }
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> blade_media::Result<()> {
         if !progress(0.5) {
             return Err(MediaError::Cancelled);
         }
         fs::write(
             &plan.out,
-            format!("{} pieces {:?}", plan.pieces.len(), plan.codec),
+            format!("{} pieces {:?}\n{:?}", plan.pieces.len(), plan.codec, plan.voices),
         )
         .unwrap();
         Ok(())
@@ -409,6 +421,55 @@ fn voice_lines_fit_and_hold() {
     );
     rig.ok("unvoice", json!({ "ids": ["v1"] }));
     assert_eq!(rig.code("unvoice", json!({ "ids": ["v1"] })), "not_found");
+}
+
+#[test]
+fn music_is_a_line_on_another_lane() {
+    let rig = Rig::new("lanes");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov")] }));
+    rig.ok("voice", json!({ "items": [rig.file("01.mp3")], "at": "2" }));
+    // A 3 s file on lane 2, looped under the 10 s picture, ducked under v1.
+    let text = rig.ok(
+        "voice",
+        json!({ "items": [rig.file("02.mp3")], "lane": 2, "volume": "-18dB", "duck": "-10dB",
+                "fade_in": "1s", "fade_out": "2s", "repeat": true }),
+    );
+    assert!(text.contains("voice v2"), "{text}");
+    let list = rig.ok("voices", json!({}));
+    assert!(list.contains("v2  0:00.000..0:10.000"), "{list}");
+    assert!(list.contains("[lane 2, -18dB, -10dB under other lanes, fades 1s 2s, loops]"), "{list}");
+    assert!(!list.contains("overlaps"), "lanes do not overlap each other: {list}");
+    assert!(rig.ok("status", json!({})).contains("on 2 lanes"));
+
+    // Export: v1 plays once at full level; v2 plays its file 4 times (3 + 3
+    // + 3 + 1 s), each piece with its levels.
+    let out = rig.dir.join("lanes.mp4");
+    rig.ok("export", json!({ "file": out, "codec": "h264", "wait": true }));
+    let plan = fs::read_to_string(&out).unwrap();
+    assert_eq!(plan.matches("VoicePiece").count(), 5, "{plan}");
+    assert_eq!(plan.matches("gain: []").count(), 1, "{plan}");
+
+    // Change levels later; stop the loop.
+    rig.ok("voice", json!({ "items": ["v2"], "volume": "-24dB", "no_loop": true }));
+    let list = rig.ok("voices", json!({}));
+    assert!(list.contains("v2  0:00.000..0:03.000") && list.contains("-24dB"), "{list}");
+    assert_eq!(rig.code("voice", json!({ "items": ["v2"], "lane": 0 })), "bad_args");
+    assert_eq!(rig.code("voice", json!({ "items": ["v2"] })), "bad_args");
+}
+
+#[test]
+fn cuts_finds_joins_that_jump() {
+    let rig = Rig::new("cuts");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov"), rig.file("b.mov")] }));
+    // One join where the picture carries on (split only), one jump inside
+    // a.mov, and the join into b.mov.
+    rig.ok("split", json!({ "times": ["1"] }));
+    rig.ok("delete", json!({ "ranges": ["3..5"] }));
+    let text = rig.ok("cuts", json!({}));
+    assert!(text.starts_with("2 joins: 0 seamless, 1 jump, 1 new screen"), "{text}");
+    assert!(text.contains("0:03.000"), "{text}");
 }
 
 #[test]

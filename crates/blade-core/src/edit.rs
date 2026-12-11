@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Anchor, Marker, MarkerStatus, Project, Reply, Size, Source, Voice};
+use crate::model::{Anchor, Marker, MarkerStatus, Mix, Project, Reply, Size, Source, Voice};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
 use crate::timeline::{Clip, Timeline, format_speed};
 use crate::{Error, Result};
@@ -85,6 +85,11 @@ pub enum Op {
     },
     Unvoice {
         voices: Vec<String>,
+    },
+    /// Changes the lane and level of voice lines.
+    Mix {
+        voices: Vec<String>,
+        mix: Mix,
     },
     /// Several timeline edits as one change and one undo step.
     Batch {
@@ -609,6 +614,18 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
             }
             p.voices.retain(|v| !voices.contains(&v.id));
             format!("unvoice {}", voices.join(" "))
+        }
+        Op::Mix { voices, mix } => {
+            mix.check()?;
+            for id in voices {
+                if p.voice(id).is_none() {
+                    return Err(Error::NotFound(format!("no voice line `{id}`")));
+                }
+            }
+            for v in p.voices.iter_mut().filter(|v| voices.contains(&v.id)) {
+                mix.apply(v);
+            }
+            format!("mix {}", voices.join(" "))
         }
         Op::Batch { ops } => {
             if let Some(op) = ops.iter().find(|op| !is_batchable(op)) {

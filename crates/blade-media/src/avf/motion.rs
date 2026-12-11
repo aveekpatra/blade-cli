@@ -65,6 +65,40 @@ pub fn motion(path: &Path, step: f64) -> Result<Vec<f32>> {
     Ok(parts.concat())
 }
 
+/// Width joins are compared at: big enough that the pointer moving across
+/// a join shows.
+const JOIN_WIDTH: usize = 640;
+
+/// For each join, the share of pixels that differ between the frame before
+/// it and the frame after it, at 640 pixels wide.
+pub fn jumps(joins: &[crate::Join]) -> Result<Vec<f32>> {
+    autoreleasepool(|_| {
+        let mut sources: std::collections::HashMap<&Path, (Source, usize)> = std::collections::HashMap::new();
+        let mut out = Vec::with_capacity(joins.len());
+        for join in joins {
+            let mut frames = Vec::with_capacity(2);
+            for (path, seconds) in [&join.before, &join.after] {
+                if !sources.contains_key(path.as_path()) {
+                    let source = Source::open(path)?;
+                    let (width, height) = source.display_size(path)?;
+                    let height = ((JOIN_WIDTH as f64 * height / width).round() as usize).max(1);
+                    sources.insert(path.as_path(), (source, height));
+                }
+                let (source, height) = &sources[path.as_path()];
+                let generator = generator(source, CGSize::new(JOIN_WIDTH as f64, *height as f64), 0.0);
+                let mut gray_frame = None;
+                generate(&generator, &[source.time_at(*seconds)], |_, image| {
+                    gray_frame = Some(gray(&image, JOIN_WIDTH, *height)?);
+                    Ok(())
+                })?;
+                frames.push(gray_frame.unwrap_or_default());
+            }
+            out.push(changed(&frames[0], &frames[1]));
+        }
+        Ok(out)
+    })
+}
+
 fn worker(path: &Path, samples: Range<usize>, step: f64, height: usize) -> Result<Vec<f32>> {
     autoreleasepool(|_| {
         let source = Source::open(path)?;

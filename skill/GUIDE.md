@@ -38,11 +38,11 @@ While you work you hold the timeline, so the user's edits cannot shift the times
 | `f1875` | frame 1875 of the timeline |
 | `m3`, `m3.end` | where note 3 starts, or ends |
 | `c4`, `c4.end` | where clip 4 starts, or ends |
-| `v2`, `v2.end` | where voice line 2 starts, or ends |
+| `v2`, `v2.end` | where audio line 2 starts, or ends |
 | `start`, `end` | the edges of the timeline |
 | `m3-10f`, `c4.end+0.5s` | any of these plus or minus frames or seconds |
 
-A range `a..b` includes `a` and stops before `b`. A note, clip or voice line id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
+A range `a..b` includes `a` and stops before `b`. A note, clip or audio line id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
 
 ## Find the moment: text first, then frames
 
@@ -119,43 +119,102 @@ blade apply <<'EOF'
 EOF
 ```
 
-After a cut, check the join once with `blade sheet f<frame where the cut is> --around 3`; if you found the moment by text, `find` it again to confirm it is gone. Then stop.
+After a round of cuts, run `blade cuts` and fix every join it calls a `jump` (see "Make cuts that do not show"). If you found the moment by text, `find` it again to confirm it is gone.
 
 If an edit does not do what you expected, look at `blade timeline` around it before you change anything else. Undo only your own last edit with `blade undo`; the user shares the undo history, and `blade log` shows who did what. Never `blade restore` to a rev before the user's own changes without asking.
 
-## Voiceover
+## Pace a screen recording
 
-A voiceover is voice lines: sound files laid under the picture. Each line is pinned to the picture it starts on, so it moves with that picture through every cut and speed change. Ask for one file per line of the script; one long file cannot be placed line by line.
+A viewer follows what the person does, not what the computer does. Set the speed by what is on screen, not one speed per section:
+
+| On screen | Speed |
+|---|---|
+| A click, a menu opening, a zoom moving to the action | 1x. Past 1.25x the viewer loses the pointer. |
+| Typing | 1x when it takes under 3 s. Longer typing: 6x to 20x, then hold the finished text at 1x for 1 to 2 s, on the zoomed-in shot if there is one. |
+| A result landing: a reply, a file, a confirmation | 1x for at least 1.5 s after it settles, longer while the voice talks about it. |
+| The app working: spinners, streaming steps, a page loading | 8x to 32x, so it lasts 1 to 3 s. The viewer should see that work happened, not sit through it. |
+| A repeat of something already shown, like a second sign-in | 2x to 4x. The voice says "the same way". |
+| Dead time: the person thinking, the pointer wandering | Cut it, or speed it past 8x. |
+
+`blade still` finds the waits from the picture alone. Typing and streaming text change few pixels, so they show up as still too: look at a storyboard before you decide what a stretch is.
 
 ```bash
-blade voice ~/vo/01.mp3 ~/vo/02.mp3 ~/vo/03.mp3   # lay them down, one after another
-blade voices                                     # where each plays, how long, what it says
+blade sheet start..end --scenes      # what happens, in one image
+blade still --min 2s                 # every wait of 2 s or more
+blade find Working --in shown        # stretches where the app says it is working
+```
+
+For each wait of 2 s or more, leave the first 0.3 to 0.8 s at 1x so the change that started it lands, leave the last 0.3 s at 1x before the next action, and speed up the middle so it takes about 0.25 s plus a twentieth of its length. Put every speed change in one `blade apply` batch, last range first, so each range still points at the frames you meant.
+
+- Change speed only on still frames. A speed change in the middle of a zoom or a pointer move reads as a stutter.
+- Speed up rather than cut inside one continuous action. At 20x the pointer still travels; after a cut it teleports.
+- Do not use `fit` over a stretch that holds clicks or typing. It sets one speed for the whole range, so the clicks play as fast as the waits. Use it only on a pure wait.
+- When a stretch was chopped into many short pieces, put the whole stretch back and speed up its waits instead: `blade delete` the pieces, `blade insert s1 --range <from>..<to> --at <time>`, then the speeds.
+
+## Make cuts that do not show
+
+A cut shows when part of the picture jumps across it: the pointer teleports, the zoom changes framing, text pops in. After every round of edits:
+
+```bash
+blade cuts                       # every join where the picture does not carry on
+blade sheet 0:12.48 --around 8   # 17 frames around one join
+```
+
+`cuts` gives the share of pixels that change across each join. `seamless` (under 0.1%) needs nothing. `new screen` (20% and up) is fine when it follows a click or a page load; check that it does not land on a motion-blurred frame. `jump` (in between) is the cut viewers notice. Fix each one, trying these in order:
+
+1. Put back what was cut, sped up, so the pointer or the zoom moves instead of jumping. Best when a few seconds were cut: `blade insert s1 --range 0:00.750..0:03.500 --at f45`, then `blade speed 3x` over the inserted frames.
+2. Move the join to frames that match on both sides: the pointer at rest in the same place and the same zoom. Look a second either side with `sheet --every 2f`.
+3. Cut on an action. End the outgoing clip on the frame of a click and start the incoming clip on what the click caused: a new page, an expanded panel. The change reads as the result of the click.
+
+Also:
+
+- Never cut during a zoom or a scroll. Recordings from Screen Studio and similar tools blur those frames and change the framing every frame.
+- Never leave a clip shorter than 1 s between two cuts. It reads as a flash.
+- Each cut costs the viewer a moment to find their place. Fewer cuts and more speed changes look calmer.
+
+## Voiceover and music
+
+Sound files lie under the picture as audio lines: a voiceover, music, an effect. Each line sits on a lane and is pinned to the picture it starts on, so it moves with that picture through every cut and speed change. Ask for one file per line of the script; one long file cannot be placed line by line.
+
+```bash
+blade voice ~/vo/01.mp3 ~/vo/02.mp3 ~/vo/03.mp3   # lay them down on lane 1, one after another
+blade voices                                     # each line by lane: where, how long, level, what it says
 blade voice v2 --at 0:41.2                       # start line 2 on that moment
-blade fit v2..v3 v2                              # picture between lines 2 and 3 lasts as long as line 2
-blade hold end 2s                                # hold the last frame for a line past the end
+blade voice v7 v8 --volume -3dB                  # change lines already laid
+blade hold end 3s                                # hold the last frame for a line past the end
 blade unvoice v4
 ```
 
-To cut a recording to a voiceover, work from the first line to the last:
+`blade sound` is the same command. Its flags: `--lane <n>`, `--volume <dB>`, `--duck <dB>` (how much the line drops while a line on another lane plays), `--fade-in <time>`, `--fade-out <time>`, `--loop` and `--no-loop`.
 
-1. `blade voices` to read the lines. For each, `find` the moment on screen it talks about, and `voice v<n> --at` that moment.
-2. Cut what no line needs. `still` and `scenes` find the waits.
-3. `fit v<n>..v<n+1> v<n>` so the picture under each line lasts exactly as long as the line, and the next line starts as it ends. A fit past 32x says to cut more; one below 0.1x says to `hold`.
-4. `blade voices` again. Fix every line it flags: overlapping, past the end, or cut (the picture it started on was deleted; place it again).
+Pace the picture first, then place the lines. For each line:
 
-Voice lines are mixed into the export with the clips' sound. Mute the recording's own sound first if it is noise: `blade mute start..end`. `voice`, `unvoice` and `voice --at` do not go through undo; `fit` and `hold` do.
+1. `find` the moment it talks about.
+2. A line about an action starts 0.3 to 1 s before the action, so the words and the click land together. "I ask it to..." starts as the prompt appears.
+3. A line that ends on a result, like "...and summarizes it", should end as the result lands. Move it later, or slow the wait before the result.
+4. Leave 0.5 to 1.5 s between lines. With music playing, a gap of 10 to 20 s is fine while the picture shows something happening. Longer than that, tighten the picture.
+5. `blade voices` again, and fix every line it flags: overlapping on one lane, past the end, or cut (the picture it started on was deleted; place it again).
 
-## Screen recordings
+Mute the recording's own sound first if it is noise: `blade mute start..end`.
 
-Most of a screen recording is waiting: a page loading, slow typing, an app thinking. `still` finds those stretches from the picture alone, so sound does not matter.
+Background music is a line on lane 2:
 
 ```bash
-blade sheet start..end --scenes                          # what happens, in one image
-blade still --keep 1.5s                                  # the waits, each shrunk by 1.5 s
-blade delete "$(blade still --keep 1.5s --ranges)" --dry-run
+blade voice ~/Music/song.mp3 --lane 2 --at 0 --volume -20dB --duck -12dB --fade-in 1.5s --fade-out 3s
 ```
 
-`--keep` leaves part of each wait so the cut reads as a pause, not a jump. A still stretch can also be a result the viewer needs time to read: check the storyboard before you delete. Raise `--below` (default 0.5%) if streaming text or a spinner keeps breaking the waits apart.
+- Between lines the music should sit 6 to 10 dB under the voice, and 15 to 20 dB under it while someone speaks. Voice files from ElevenLabs are around -24 LUFS and songs around -10, so -20 dB with a -12 dB duck is a good start. If the user has ffmpeg, measure: `ffmpeg -i song.mp3 -af ebur128 -f null -` prints the loudness as `I:`.
+- A song shorter than the video: lay it again on lane 2 where the first one ends, with `--fade-in 2s --loop`, so it comes back gently and runs to the end. `--loop` on one line restarts the song with no fade.
+- Use music only from a source that allows it: Pixabay Music (free, no credit needed), the YouTube Audio Library, or the user's own. On Pixabay, skip tracks marked "Content ID registered" for anything going to YouTube. Save the track's page and license in a text file next to the project. Never take music from a video or a streaming service.
+
+Audio line changes (`voice`, `unvoice`, the level flags) do not go through undo; `fit` and `hold` do.
+
+## Review before you export
+
+1. `blade cuts`: no `jump` you have not looked at.
+2. `blade voices`: nothing overlaps on lane 1, nothing is cut, nothing runs past the end except music that loops.
+3. `blade sheet start..end --count 24`: one look at the whole video. Every task should show its action and its result.
+4. Export and check the length.
 
 ## Notes from the user
 

@@ -12,7 +12,7 @@ It is built for screen recordings, demos and talks. Things people ask Claude to 
 - "Here are ten voiceover files. Put each one over the screen it talks about and make the video fit them."
 - "Do my notes."
 
-Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover under the picture. It does not do color, effects, titles or transitions, and it will not. Use Final Cut or DaVinci Resolve for those.
+Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover and music under the picture. It does not do color, effects, titles or transitions, and it will not. Use Final Cut or DaVinci Resolve for those.
 
 ## Install
 
@@ -63,13 +63,17 @@ Blade can lay a voiceover under a screen recording and fit the video to it. This
 
 1. Write a script with one line per thing you show.
 2. Make one sound file per line. ElevenLabs works well. So does recording yourself, or the voices built into macOS. Name the files in order: `01.mp3`, `02.mp3`, and so on.
-3. Put them in a folder and ask Claude: "Lay the voiceover in ~/vo over my recording in Blade. Start each line where the screen shows what it talks about, and speed up the video between lines so each line ends as the next one starts."
+3. Put them in a folder and ask Claude: "Lay the voiceover in ~/vo over my recording in Blade. Start each line where the screen shows what it talks about, and speed up the waits."
 
-Claude finds each moment by the text on screen, places the line there, and speeds up or slows down the picture under it. Long waits, like the assistant thinking or a page loading, end up the fastest. The voice keeps its pitch at any speed.
+Claude speeds up the waits, like the assistant thinking or a page loading, and keeps clicks, typing and results at normal speed so they are easy to follow. Then it finds each moment by the text on screen and starts the line there. The voice keeps its pitch at any speed.
 
 Each line sticks to the frame it starts on. If you cut something earlier in the video, the line moves with its screen and stays in sync.
 
-Volume per line, fades and background music are not in yet.
+### Background music
+
+Ask Claude for it: "Add some free jazz under the voiceover." Claude lays the song on a second lane, quieter than the voice, with a fade at each end. The music drops further while someone speaks and comes back up between lines. Each line has its own volume and fades too.
+
+Use music you are allowed to use. Pixabay Music is free and needs no credit. For YouTube, skip tracks marked "Content ID registered", or the upload can get a claim.
 
 ## Keys
 
@@ -154,7 +158,8 @@ blade delete f1859..f1893 --if-rev 15     # cut exactly those frames
 blade done m1 --reply "Cut the cough"
 blade speed 4x "$(blade still --ranges)"  # speed up every wait
 blade voice ~/vo/*.mp3                    # lay a voiceover under the picture
-blade fit v2..v3 v2                       # picture between lines 2 and 3 lasts as long as line 2
+blade voice song.mp3 --lane 2 --volume -20dB --duck -12dB --fade-in 1.5s --fade-out 3s
+blade cuts                                # joins where the picture jumps
 ```
 
 The skill follows the same layout as ego-browser's. The installer writes it to `~/.claude/skills/blade` with a SHA-256 for every file, and Blade.app puts back any file that goes missing, changes or falls out of date. The skill tells Claude to run `blade skill` for the guide that matches the installed version.

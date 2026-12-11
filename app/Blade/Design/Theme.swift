@@ -36,6 +36,9 @@ enum Ink {
     static let playhead = Color.white
     /// Voice lines: quiet, so the footage above stays the main thing.
     static let voice = Color.white.opacity(0.13)
+    /// A voice line's level, and where a looping line starts over.
+    static let level = Color.white.opacity(0.45)
+    static let repeatMark = Color.white.opacity(0.22)
 
     static func of(_ note: Marker) -> Color {
         !note.isOpen ? done : note.byAgent ? agent : you

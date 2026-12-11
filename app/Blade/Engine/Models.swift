@@ -146,22 +146,129 @@ struct Anchor: Codable, Equatable, Sendable {
 
 /// A voice line: part of a sound file laid under the picture. It starts on
 /// the first place the footage frame `at` shows, like a note, and always
-/// plays at normal speed. See "Voice line" in docs/spec/03-model.md.
+/// plays at normal speed. Background music is a voice line too, on a lane
+/// of its own, quieter, looping and ducked under the others.
+/// See "Voice line" in docs/spec/03-model.md.
 struct Voice: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var source: String
     var srcIn: Int
     var srcOut: Int
     var at: Anchor
+    /// Lane 1 is the top row.
+    var lane = 1
+    /// Level in dB; 0 is the file as it is.
+    var volume = 0.0
+    /// How many dB it drops while a line on another lane plays.
+    var duck = 0.0
+    /// Seconds.
+    var fadeIn = 0.0
+    var fadeOut = 0.0
+    /// Repeats `in..out` until the end of the timeline.
+    var loops = false
 
     enum CodingKeys: String, CodingKey {
-        case id, source, at
+        case id, source, at, lane, volume, duck
         case srcIn = "in"
         case srcOut = "out"
+        case fadeIn = "fade_in"
+        case fadeOut = "fade_out"
+        case loops = "loop"
     }
 
-    /// Frames it plays for.
+    /// Frames it plays for, once through.
     var length: Int { max(srcOut - srcIn, 0) }
+    /// Plays the file as it is, start to end: no audio mix needed.
+    var isPlain: Bool { volume == 0 && duck == 0 && fadeIn <= 0 && fadeOut <= 0 }
+}
+
+extension Voice {
+    /// Everything after `at` may be left out.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        source = try c.decode(String.self, forKey: .source)
+        srcIn = try c.decode(Int.self, forKey: .srcIn)
+        srcOut = try c.decode(Int.self, forKey: .srcOut)
+        at = try c.decode(Anchor.self, forKey: .at)
+        lane = try c.decodeIfPresent(Int.self, forKey: .lane) ?? 1
+        volume = try c.decodeIfPresent(Double.self, forKey: .volume) ?? 0
+        duck = try c.decodeIfPresent(Double.self, forKey: .duck) ?? 0
+        fadeIn = max(try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0, 0)
+        fadeOut = max(try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0, 0)
+        loops = try c.decodeIfPresent(Bool.self, forKey: .loops) ?? false
+    }
+}
+
+/// A voice line's level over its span: points joined by straight lines,
+/// gain as a factor (1 is the file as it is).
+struct LevelPoint: Sendable, Equatable {
+    /// Timeline frame, with a fraction: fades and ramps are set in seconds.
+    var frame: Double
+    var gain: Double
+
+    /// Ducks ramp down over the 0.3 s before a line on another lane and back
+    /// up over the 0.6 s after it.
+    static let duckDown = 0.3, duckUp = 0.6
+
+    /// Fades at both ends of `span`, and a dip of `duck` dB over each of
+    /// `ducks` (seconds, sorted, merged). Ramps are straight in gain, as
+    /// AVAudioMix plays them.
+    static func envelope(_ voice: Voice, span: Range<Int>, ducks: [(start: Double, end: Double)], fps: Fps) -> [LevelPoint] {
+        let frame = Double(fps.den) / Double(fps.num)
+        let a = Double(span.lowerBound) * frame, b = Double(span.upperBound) * frame
+        let full = pow(10, voice.volume / 20), dip = pow(10, voice.duck / 20)
+        let fadeIn = voice.fadeIn, fadeOut = voice.fadeOut
+        // How far ducked at a time: 0 not at all, 1 fully.
+        func ducked(_ t: Double) -> Double {
+            guard voice.duck != 0 else { return 0 }
+            for d in ducks {
+                if t < d.start - duckDown { return 0 }
+                if t < d.start { return (t - (d.start - duckDown)) / duckDown }
+                if t <= d.end { return 1 }
+                if t < d.end + duckUp { return 1 - (t - d.end) / duckUp }
+            }
+            return 0
+        }
+        func fade(_ t: Double) -> Double {
+            var level = 1.0
+            if fadeIn > 0 { level = min(level, (t - a) / fadeIn) }
+            if fadeOut > 0 { level = min(level, (b - t) / fadeOut) }
+            return max(level, 0)
+        }
+        // Every place the slope can change; straight lines between them.
+        var times = [a, b, a + fadeIn, b - fadeOut]
+        // Fades that meet before reaching full.
+        if fadeIn > 0, fadeOut > 0, fadeIn + fadeOut > b - a { times.append((b * fadeIn + a * fadeOut) / (fadeIn + fadeOut)) }
+        if voice.duck != 0 {
+            for d in ducks where d.end + duckUp > a && d.start - duckDown < b {
+                times += [d.start - duckDown, d.start, d.end, d.end + duckUp]
+            }
+        }
+        var points: [LevelPoint] = []
+        var last = -Double.infinity
+        for t in times.filter({ $0 >= a && $0 <= b }).sorted() where t - last > 1e-9 {
+            last = t
+            points.append(LevelPoint(frame: t / frame, gain: full * fade(t) * (1 + (dip - 1) * ducked(t))))
+        }
+        return points
+    }
+
+    /// Stretches where lines play, in seconds, merged where one's ramp up
+    /// would meet the next one's ramp down.
+    static func ducks(_ spans: [Range<Int>], fps: Fps) -> [(start: Double, end: Double)] {
+        let frame = Double(fps.den) / Double(fps.num)
+        var ducks: [(start: Double, end: Double)] = []
+        for span in spans.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            let start = Double(span.lowerBound) * frame, end = Double(span.upperBound) * frame
+            if let last = ducks.last, start - duckDown <= last.end + duckUp {
+                ducks[ducks.count - 1].end = max(last.end, end)
+            } else {
+                ducks.append((start, end))
+            }
+        }
+        return ducks
+    }
 }
 
 struct Reply: Codable, Equatable, Sendable {
@@ -264,18 +371,21 @@ struct TimelineIndex: Sendable {
     /// Voice lines on the timeline, by start. Lines whose picture was cut
     /// are left out.
     private(set) var voices: [PlacedVoice] = []
-    /// Rows the voice lane needs: 0 without voice lines, 2 when some overlap.
+    /// Rows the voice lines need: one per lane in use, 0 without voice lines.
     private(set) var voiceRows = 0
 
     /// A voice line with where it plays now.
     struct PlacedVoice: Sendable {
         var voice: Voice
-        /// Timeline frames it plays over, cut short at the end of the timeline.
+        /// Timeline frames it plays over, cut short at the end of the
+        /// timeline. A looping line runs to the end.
         var span: Range<Int>
-        /// 0, or 1 when it overlaps a line before it.
+        /// Its lane's row, 0 at the top.
         var row = 0
         /// The file name without its extension.
         var name: String
+        /// Its gain over the span; empty when it plays the file as it is.
+        var level: [LevelPoint] = []
     }
 
     init() {}
@@ -311,8 +421,9 @@ struct TimelineIndex: Sendable {
     }
 
     /// Each voice line starts where its picture first shows and lasts
-    /// `out - in` frames. A line goes in the first row that is free where it
-    /// starts; when both are taken, in the one that frees first.
+    /// `out - in` frames, or to the end of the timeline when it loops. One
+    /// row per lane in use, lane 1 at the top. A line with a level gets its
+    /// envelope here, ducked under the lines on other lanes.
     private mutating func placeVoices(_ state: ProjectState) {
         let lines = state.lines
         guard !lines.isEmpty else { return }
@@ -320,22 +431,27 @@ struct TimelineIndex: Sendable {
         for source in state.sources where names[source.id] == nil {
             names[source.id] = (source.name as NSString).deletingPathExtension
         }
+        // Rows show while the project has voice lines, even if all are cut.
+        let lanes = Set(lines.map(\.lane)).sorted()
+        voiceRows = lanes.count
+        let rows = Dictionary(uniqueKeysWithValues: lanes.enumerated().map { ($1, $0) })
         for voice in lines where voice.length > 0 {
             guard let start = position(of: voice.at) else { continue }
-            let end = min(start + voice.length, length)
+            let end = voice.loops ? length : min(start + voice.length, length)
             guard end > start else { continue }
-            voices.append(PlacedVoice(voice: voice, span: start..<end, name: names[voice.source] ?? voice.id))
+            voices.append(PlacedVoice(voice: voice, span: start..<end, row: rows[voice.lane] ?? 0,
+                                      name: names[voice.source] ?? voice.id))
         }
         voices.sort { ($0.span.lowerBound, $0.span.upperBound) < ($1.span.lowerBound, $1.span.upperBound) }
-        var ends = [Int.min, Int.min]
-        for i in voices.indices {
-            let start = voices[i].span.lowerBound
-            let row = ends[0] <= start ? 0 : ends[1] <= start ? 1 : ends[0] <= ends[1] ? 0 : 1
-            voices[i].row = row
-            ends[row] = max(ends[row], voices[i].span.upperBound)
+        // Ducks per lane, from the lines on all the others.
+        var ducks: [Int: [(start: Double, end: Double)]] = [:]
+        for i in voices.indices where !voices[i].voice.isPlain {
+            let lane = voices[i].voice.lane
+            if ducks[lane] == nil {
+                ducks[lane] = LevelPoint.ducks(voices.filter { $0.voice.lane != lane }.map(\.span), fps: state.fps)
+            }
+            voices[i].level = LevelPoint.envelope(voices[i].voice, span: voices[i].span, ducks: ducks[lane] ?? [], fps: state.fps)
         }
-        // The lane shows while the project has voice lines, even if all are cut.
-        voiceRows = ends[1] > Int.min ? 2 : 1
     }
 
     var count: Int { starts.count }

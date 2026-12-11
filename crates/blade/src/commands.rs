@@ -89,6 +89,7 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "voice" => crate::voice::voice(engine, req, &a),
         "unvoice" => crate::voice::unvoice(engine, req, &a),
         "voices" => crate::voice::voices(engine, req, &a),
+        "cuts" => crate::cuts::cuts(engine, req, &a),
         "marker" => media_ops::marker(engine, req, &a),
         "mark" => mark(engine, req, &a),
         "reply" => {

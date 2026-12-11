@@ -529,6 +529,7 @@ fn export_mixes_voice_lines() {
             start,
             end,
             at,
+            gain: vec![],
         };
         plan.voices = vec![voice(0.0, 1.0, 0.2), voice(2.0, 3.0, 0.8), voice(4.0, 5.0, 2.0)];
         Avf.export(&plan, &|_| true).unwrap();
@@ -548,8 +549,50 @@ fn export_mixes_voice_lines() {
         start: 0.0,
         end: 1.0,
         at: 0.0,
+        gain: vec![],
     }];
     assert!(Avf.export(&plan, &|_| true).is_err());
+}
+
+/// The loudness in dB of `from..to` seconds of a file's sound.
+fn loudness(path: &Path, from: f64, to: f64) -> f64 {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-ss", &from.to_string(), "-to", &to.to_string(), "-i"])
+        .arg(path)
+        .args(["-af", "volumedetect", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    let line = text.lines().find(|l| l.contains("mean_volume")).expect("no mean_volume");
+    line.split(':').nth(1).unwrap().trim().trim_end_matches(" dB").parse().unwrap()
+}
+
+#[test]
+fn export_sets_line_levels() {
+    let Some(clips) = clips() else { return };
+    let mut plan = two_pieces(clips, Codec::H264, "levels.mp4");
+    plan.pieces.iter_mut().for_each(|p| p.muted = true);
+    // One line at full level, dropping to a tenth (-20 dB) at 1.3 s, and a
+    // second on the same track after it with no level of its own: full.
+    let line = |start: f64, end: f64, at: f64, gain: Vec<(f64, f32)>| VoicePiece {
+        path: clips.landscape.clone(),
+        start,
+        end,
+        at,
+        gain,
+    };
+    plan.voices = vec![
+        line(0.0, 1.8, 0.0, vec![(0.0, 1.0), (1.2, 1.0), (1.3, 0.1), (1.8, 0.1)]),
+        line(2.0, 2.5, 2.0, vec![]),
+    ];
+    Avf.export(&plan, &|_| true).unwrap();
+    let (full, low, back) = (
+        loudness(&plan.out, 0.2, 1.1),
+        loudness(&plan.out, 1.4, 1.75),
+        loudness(&plan.out, 2.1, 2.45),
+    );
+    assert!((full - low - 20.0).abs() < 2.0, "full {full} dB, low {low} dB");
+    assert!((full - back).abs() < 2.0, "full {full} dB, after {back} dB");
 }
 
 #[test]

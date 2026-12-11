@@ -3,6 +3,7 @@
 mod cli;
 mod client;
 mod commands;
+mod cuts;
 mod engine;
 mod media_ops;
 mod motion;

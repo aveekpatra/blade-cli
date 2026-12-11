@@ -107,6 +107,14 @@ pub struct ExportPiece {
     pub duration: f64,
 }
 
+/// One join to compare: the frame before it and the frame after it, each
+/// as a file and seconds after its first frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub before: (PathBuf, f64),
+    pub after: (PathBuf, f64),
+}
+
 /// Part of a sound file played from `at` seconds into the output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoicePiece {
@@ -114,6 +122,9 @@ pub struct VoicePiece {
     pub start: f64,
     pub end: f64,
     pub at: f64,
+    /// Its level as points (seconds into the output, linear gain) to join
+    /// with straight lines. Empty: the file as it is.
+    pub gain: Vec<(f64, f32)>,
 }
 
 impl ExportPiece {
@@ -212,6 +223,9 @@ pub trait MediaBackend: Send + Sync {
     /// the share of pixels (0..1) that clearly changed between sample `i`
     /// and sample `i + 1`.
     fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>>;
+    /// For each join, the share of pixels (0..1) that differ between the
+    /// frame before it and the frame after it.
+    fn jumps(&self, joins: &[Join]) -> Result<Vec<f32>>;
     fn peaks(&self, path: &Path, out: &Path) -> Result<()>;
     /// Reads the text on screen at each time, in seconds after the start, on
     /// the device. `progress` gets 0..1 and returns false to cancel.
@@ -262,6 +276,9 @@ impl MediaBackend for Unavailable {
     }
     fn motion(&self, _: &Path, _: f64) -> Result<Vec<f32>> {
         Err(MediaError::NotImplemented("motion"))
+    }
+    fn jumps(&self, _: &[Join]) -> Result<Vec<f32>> {
+        Err(MediaError::NotImplemented("jumps"))
     }
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         Err(MediaError::NotImplemented("peaks"))

@@ -23,9 +23,10 @@ fn place_by(marker: &Marker, first: impl Fn(&Anchor) -> Option<Frame>) -> Placem
 }
 
 /// A sound file, or part of one, laid under the picture: a line of a
-/// voiceover. Pinned to the picture it starts on, like a marker, and always
-/// at normal speed. See docs/spec/03-model.md.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// voiceover, music, a sound effect. Pinned to the picture it starts on,
+/// like a marker, and always at normal speed. Lines sit on numbered lanes;
+/// a line can duck under the lines of other lanes. See docs/spec/03-model.md.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Voice {
     pub id: String,
     pub source: String,
@@ -35,16 +36,158 @@ pub struct Voice {
     pub src_out: Frame,
     /// The picture it starts on.
     pub at: Anchor,
+    #[serde(default = "first_lane", skip_serializing_if = "is_first_lane")]
+    pub lane: u32,
+    /// Level in dB; 0 is the file as it is.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub volume: f32,
+    /// How many dB it drops while a line on another lane plays.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub duck: f32,
+    /// Seconds it takes to come up from silence, and to go back to it.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub fade_in: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub fade_out: f64,
+    /// Repeats `in..out` until the end of the picture.
+    #[serde(default, rename = "loop", skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
+}
+
+fn first_lane() -> u32 {
+    1
+}
+fn is_first_lane(lane: &u32) -> bool {
+    *lane == 1
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Seconds a duck takes to come in before a line on another lane starts,
+/// and to go after it ends.
+pub const DUCK_IN: f64 = 0.3;
+pub const DUCK_OUT: f64 = 0.6;
+
+/// Changes to a line's level and lane; `None` keeps what it has.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mix {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duck: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<f64>,
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<bool>,
+}
+
+impl Mix {
+    pub fn is_empty(&self) -> bool {
+        *self == Mix::default()
+    }
+
+    pub fn apply(&self, v: &mut Voice) {
+        v.lane = self.lane.unwrap_or(v.lane);
+        v.volume = self.volume.unwrap_or(v.volume);
+        v.duck = self.duck.unwrap_or(v.duck);
+        v.fade_in = self.fade_in.unwrap_or(v.fade_in);
+        v.fade_out = self.fade_out.unwrap_or(v.fade_out);
+        v.repeat = self.repeat.unwrap_or(v.repeat);
+    }
+
+    /// Lane 1 and up, levels from -60 to 12 dB, fades from 0 to 60 s.
+    pub fn check(&self) -> Result<()> {
+        if self.lane == Some(0) {
+            return Err(Error::BadArgs("lanes count from 1".into()));
+        }
+        for db in [self.volume, self.duck].into_iter().flatten() {
+            if !db.is_finite() || !(-60.0..=12.0).contains(&db) {
+                return Err(Error::BadArgs(format!("{db}dB is out of range: use -60 to 12")));
+            }
+        }
+        for s in [self.fade_in, self.fade_out].into_iter().flatten() {
+            if !s.is_finite() || !(0.0..=60.0).contains(&s) {
+                return Err(Error::BadArgs(format!("a fade of {s}s is out of range: use 0 to 60")));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Voice {
-    /// Frames it plays for.
+    /// Frames of the file it plays, once.
     pub fn len(&self) -> Frame {
         self.src_out - self.src_in
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() <= 0
+    }
+
+    /// Whether it plays the file as it is: no level, no fades, no ducks.
+    pub fn is_plain(&self) -> bool {
+        self.volume == 0.0 && self.duck == 0.0 && self.fade_in == 0.0 && self.fade_out == 0.0
+    }
+
+    /// Its gain over the `length` seconds it plays, as points (seconds from
+    /// its start, linear gain) to join with straight lines: the volume, the
+    /// fades, and a duck around each span in `others` (seconds from its
+    /// start) when `duck` is set. Ducks closer than their ramps merge, so
+    /// the line does not swell between two others.
+    pub fn gain(&self, length: f64, others: &[(f64, f64)]) -> Vec<(f64, f32)> {
+        let gain = |db: f32| 10f32.powf(db / 20.0);
+        let (base, low) = (gain(self.volume), gain(self.volume + self.duck));
+        let mut spans: Vec<(f64, f64)> = if self.duck == 0.0 {
+            Vec::new()
+        } else {
+            others
+                .iter()
+                .map(|&(a, b)| (a.max(0.0), b.min(length)))
+                .filter(|(a, b)| a < b)
+                .collect()
+        };
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut merged: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in spans {
+            match merged.last_mut() {
+                Some(last) if a - DUCK_IN <= last.1 + DUCK_OUT => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        // The ducks alone, then the fades on top.
+        let mut points: Vec<(f64, f32)> = vec![(0.0, base)];
+        for (a, b) in merged {
+            points.push(((a - DUCK_IN).max(0.0), if a - DUCK_IN <= 0.0 { low } else { base }));
+            points.push((a, low));
+            points.push((b, low));
+            points.push(((b + DUCK_OUT).min(length), if b + DUCK_OUT >= length { low } else { base }));
+        }
+        points.push((length, points.last().map_or(base, |p| p.1)));
+        let duck_at = |t: f64| -> f32 {
+            let i = points.partition_point(|p| p.0 <= t);
+            match (points.get(i.wrapping_sub(1)), points.get(i)) {
+                (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0)) as f32,
+                (Some(a), _) => a.1,
+                (None, Some(b)) => b.1,
+                (None, None) => base,
+            }
+        };
+        let ramp = |t: f64, over: f64| if over > 0.0 { (t / over).clamp(0.0, 1.0) } else { 1.0 };
+        let fade = |t: f64| ramp(t, self.fade_in).min(ramp(length - t, self.fade_out)) as f32;
+        let mut times: Vec<f64> = points.iter().map(|p| p.0).collect();
+        times.extend([0.0, self.fade_in.min(length), (length - self.fade_out).max(0.0), length]);
+        times.retain(|t| (0.0..=length).contains(t));
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        times.into_iter().map(|t| (t, duck_at(t) * fade(t))).collect()
     }
 }
 
@@ -255,12 +398,38 @@ impl Project {
     }
 
     /// Where a voice line plays on the timeline, or None when the picture it
-    /// starts on was cut. The end can be past the end of the timeline.
+    /// starts on was cut. The end can be past the end of the timeline; a
+    /// line that loops ends with the timeline.
     pub fn voice_span(&self, voice: &Voice) -> Option<Span> {
         let start = self
             .timeline
             .first_position_of(&voice.at.source, voice.at.frame)?;
-        Some(Span::new(start, start + voice.len()))
+        let end = if voice.repeat {
+            self.timeline.len().max(start + 1)
+        } else {
+            start + voice.len()
+        };
+        Some(Span::new(start, end))
+    }
+
+    /// A line's gain as it plays, in timeline seconds: its span cut at the
+    /// end of the picture, and points as `Voice::gain` gives them. None
+    /// when it is off the timeline.
+    pub fn voice_gain(&self, voice: &Voice) -> Option<(Span, Vec<(f64, f32)>)> {
+        let end = self.timeline.len();
+        let span = self.voice_span(voice)?;
+        let span = Span::new(span.start, span.end.min(end).max(span.start));
+        let fps = self.fps.as_f64();
+        let start = span.start as f64 / fps;
+        let others: Vec<(f64, f64)> = self
+            .voices
+            .iter()
+            .filter(|o| o.lane != voice.lane)
+            .filter_map(|o| self.voice_span(o))
+            .map(|o| (o.start as f64 / fps - start, o.end.min(end) as f64 / fps - start))
+            .collect();
+        let points = voice.gain(span.len() as f64 / fps, &others);
+        Some((span, points.into_iter().map(|(t, g)| (t + start, g)).collect()))
     }
 
     /// Where a marker is now. Copied footage uses its first appearance.
@@ -415,7 +584,64 @@ mod tests {
                 source: "s1".into(),
                 frame: at,
             },
+            lane: 1,
+            volume: 0.0,
+            duck: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            repeat: false,
         }
+    }
+
+    #[test]
+    fn lines_fade_and_duck_under_other_lanes() {
+        let mut m = voice("v9", 0, 30);
+        m.lane = 2;
+        m.volume = -20.0;
+        m.duck = -20.0;
+        m.fade_in = 1.0;
+        m.fade_out = 2.0;
+        let at = |points: &[(f64, f32)], t: f64| points.iter().find(|p| (p.0 - t).abs() < 1e-6).map(|p| p.1);
+        // Two lines 0.5 s apart merge into one duck; a third stands alone.
+        let env = m.gain(30.0, &[(5.0, 8.0), (8.5, 10.0), (20.0, 22.0)]);
+        assert_eq!(at(&env, 0.0), Some(0.0));
+        assert!((at(&env, 1.0).unwrap() - 0.1).abs() < 1e-6);
+        assert!((at(&env, 4.7).unwrap() - 0.1).abs() < 1e-6);
+        assert!((at(&env, 5.0).unwrap() - 0.01).abs() < 1e-6);
+        assert!((at(&env, 10.0).unwrap() - 0.01).abs() < 1e-6);
+        assert_eq!(at(&env, 8.0), None, "no swell between merged lines");
+        assert!((at(&env, 10.6).unwrap() - 0.1).abs() < 1e-6);
+        assert!((at(&env, 28.0).unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(at(&env, 30.0), Some(0.0));
+        assert!(env.windows(2).all(|w| w[0].0 < w[1].0));
+        // A line at the very start starts ducked.
+        let env = m.gain(10.0, &[(0.0, 2.0)]);
+        assert!(env.iter().all(|p| p.1 <= 0.1 + 1e-6));
+        // No duck set: others change nothing. A plain line is flat at 1.
+        m.duck = 0.0;
+        assert!(m.gain(10.0, &[(4.0, 6.0)]).iter().all(|p| p.0 < 1.0 || p.0 > 8.0 || (p.1 - 0.1).abs() < 1e-6));
+        assert!(voice("v1", 0, 30).gain(5.0, &[(1.0, 2.0)]).iter().all(|p| p.1 == 1.0));
+    }
+
+    #[test]
+    fn a_looping_line_ducks_under_the_voice_lane() {
+        let mut p = project();
+        let mut music = voice("v2", 0, 60);
+        music.lane = 2;
+        music.duck = -10.0;
+        music.repeat = true;
+        p.voices = vec![voice("v1", 150, 60), music];
+        // It loops to the end of the picture.
+        assert_eq!(p.span("v2"), Some(Span::new(0, 600)));
+        let (span, points) = p.voice_gain(p.voice("v2").unwrap()).unwrap();
+        assert_eq!(span, Span::new(0, 600));
+        let low = 10f32.powf(-0.5);
+        // v1 plays 5 s to 7 s (30 fps): ducked there, full before the ramp.
+        assert!(points.iter().any(|&(t, g)| (t - 5.0).abs() < 1e-6 && (g - low).abs() < 1e-6));
+        assert!(points.iter().any(|&(t, g)| (t - 4.7).abs() < 1e-6 && (g - 1.0).abs() < 1e-6));
+        // The voice line does not duck under the music.
+        let (_, points) = p.voice_gain(p.voice("v1").unwrap()).unwrap();
+        assert!(points.iter().all(|p| p.1 == 1.0));
     }
 
     #[test]

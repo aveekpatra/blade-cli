@@ -61,7 +61,7 @@ One window per project.
 | Clip | Its filmstrip. Clips are 2 pt apart, so every cut is visible. Names and ids are not shown. |
 | Selected clip | 1.5 pt white outline |
 | Muted clip | Waveform at 25% |
-| Voice lines | A lane under the clips, one rounded bar per line from where it starts to where it ends, with the file's name. Lines that overlap are drawn in two rows. The lane shows whenever the project has voice lines. |
+| Audio lines | One row per lane under the clips, lane 1 on top: one rounded bar per line from where it starts to where it ends, with the file's name and a thin line for its level, so fades and ducks show. A looping line runs to the end with a faint mark at each repeat. |
 | Clip at another speed | Its filmstrip, with the speed, like `2x` or `0.5x`, in a small label at its bottom left when the clip is wide enough |
 | Offline clip | Red at 35%, with the file name |
 | Point note | A 6 pt dot in the notes lane |

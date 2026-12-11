@@ -33,7 +33,8 @@ struct PlayerView: NSViewRepresentable {
 /// clip, audio on its own track so muted clips can leave it out. A clip at
 /// another speed is scaled to its length on the timeline, so composition time
 /// is always timeline frame / fps. Voice lines go on audio tracks of their
-/// own, at normal speed. Each source's asset, tracks and video
+/// own, at normal speed, looping when set, with their volume, fades and ducks
+/// in an audio mix. Each source's asset, tracks and video
 /// start are loaded once and kept, so a rebuild after an edit does no file work.
 /// See "Playback in the app" in docs/spec/07-media.md.
 @MainActor
@@ -49,11 +50,18 @@ final class CompositionBuilder {
 
     private var media: [String: Media] = [:]
 
-    func build(_ project: ProjectState, voices: [TimelineIndex.PlacedVoice] = []) async throws -> AVMutableComposition {
+    /// A composition, and the audio mix that sets the voice lines' levels
+    /// when any line has one.
+    struct Built {
+        var composition: AVMutableComposition
+        var audioMix: AVAudioMix?
+    }
+
+    func build(_ project: ProjectState, voices: [TimelineIndex.PlacedVoice] = []) async throws -> Built {
         let composition = AVMutableComposition()
         guard let video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-        else { return composition }
+        else { return Built(composition: composition) }
 
         // Forget files the project no longer uses.
         let paths = Set(project.sources.map(\.path))
@@ -95,17 +103,21 @@ final class CompositionBuilder {
                 composition.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: length)
             }
         }
-        try await addVoices(voices, to: composition, sources: sources, fps: fps)
-        return composition
+        let mix = try await addVoices(voices, to: composition, sources: sources, fps: fps)
+        return Built(composition: composition, audioMix: mix)
     }
 
     /// Voice lines on their own audio tracks, as few as hold them without
     /// overlap: each line goes on the first track that has ended by its
     /// start, after empty time up to it. `voices` are sorted by start and
-    /// already cut short at the end of the timeline; lines off it are not there.
+    /// already cut short at the end of the timeline; lines off it are not
+    /// there. A looping line repeats `in..out` to the end of its span. When
+    /// any line has a level, every track gets its lines' ramps in an audio
+    /// mix; otherwise there is no mix and lines play as they are.
     private func addVoices(_ voices: [TimelineIndex.PlacedVoice], to composition: AVMutableComposition,
-                           sources: [String: Source], fps: Fps) async throws {
-        var tracks: [(track: AVMutableCompositionTrack, end: Int)] = []
+                           sources: [String: Source], fps: Fps) async throws -> AVAudioMix? {
+        var tracks: [(track: AVMutableCompositionTrack, end: Int, params: AVMutableAudioMixInputParameters)] = []
+        let mixed = voices.contains { !$0.level.isEmpty }
         for line in voices {
             try Task.checkCancellation()
             // A missing or silent file leaves its line out, not the whole timeline.
@@ -118,7 +130,7 @@ final class CompositionBuilder {
             } else {
                 guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
                 else { continue }
-                tracks.append((track, 0))
+                tracks.append((track, 0, AVMutableAudioMixInputParameters(track: track)))
                 slot = tracks.count - 1
             }
             let track = tracks[slot].track
@@ -126,9 +138,38 @@ final class CompositionBuilder {
                 track.insertEmptyTimeRange(CMTimeRange(start: Self.time(tracks[slot].end, fps), end: Self.time(start, fps)))
             }
             tracks[slot].end = start
-            let range = CMTimeRange(start: Self.time(line.voice.srcIn, fps), duration: Self.time(line.span.count, fps))
-            if (try? track.insertTimeRange(range, of: sound, at: Self.time(start, fps))) != nil {
-                tracks[slot].end = line.span.upperBound
+            // Once through, or again and again to the end when it loops.
+            var at = start
+            while at < line.span.upperBound {
+                let frames = min(line.voice.length, line.span.upperBound - at)
+                let range = CMTimeRange(start: Self.time(line.voice.srcIn, fps), duration: Self.time(frames, fps))
+                guard (try? track.insertTimeRange(range, of: sound, at: Self.time(at, fps))) != nil else { break }
+                at += frames
+                tracks[slot].end = at
+            }
+            if mixed { setLevel(line, on: tracks[slot].params, fps: fps) }
+        }
+        guard mixed else { return nil }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = tracks.map(\.params)
+        return mix
+    }
+
+    /// One line's level on its track: a ramp between each two points of its
+    /// envelope, a set volume where it stays flat, and full volume for a line
+    /// that plays as it is.
+    private func setLevel(_ line: TimelineIndex.PlacedVoice, on params: AVMutableAudioMixInputParameters, fps: Fps) {
+        guard !line.level.isEmpty else {
+            params.setVolume(1, at: Self.time(line.span.lowerBound, fps))
+            return
+        }
+        for (a, b) in zip(line.level, line.level.dropFirst()) {
+            let from = Self.time(a.frame, fps), to = Self.time(b.frame, fps)
+            guard to > from else { continue }
+            if abs(a.gain - b.gain) < 1e-6 {
+                params.setVolume(Float(a.gain), at: from)
+            } else {
+                params.setVolumeRamp(fromStartVolume: Float(a.gain), toEndVolume: Float(b.gain), timeRange: CMTimeRange(start: from, end: to))
             }
         }
     }
@@ -147,5 +188,11 @@ final class CompositionBuilder {
     /// Exact time of a frame at the project rate.
     nonisolated static func time(_ frame: Int, _ fps: Fps) -> CMTime {
         CMTime(value: CMTimeValue(frame * fps.den), timescale: CMTimeScale(fps.num))
+    }
+
+    /// Time of a fractional frame, in tenths of a frame tick: exact for
+    /// frame starts and for the duck ramps, which are whole tenths of a second.
+    nonisolated static func time(_ frame: Double, _ fps: Fps) -> CMTime {
+        CMTime(value: CMTimeValue((frame * Double(fps.den) * 10).rounded()), timescale: CMTimeScale(fps.num * 10))
     }
 }

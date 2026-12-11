@@ -7,7 +7,7 @@ import QuartzCore
 /// or selection change, and a light one on top for the playhead, the pointer
 /// and the agent's cut flash, which redraws every frame. See docs/spec/09-app.md.
 struct StripView: View {
-    /// Taller by a row or two when the project has voice lines.
+    /// Taller by a row per lane of voice lines.
     static func height(voiceRows: Int) -> CGFloat { Lane.end(voiceRows: voiceRows) + Theme.stripPadding }
 
     @Environment(ProjectStore.self) private var store
@@ -361,9 +361,10 @@ private struct StripClips: View, Equatable {
             }
         }
 
-        /// One rounded bar per voice line, 2 pt apart like clips, with the
-        /// file's name where it fits. Lines are sorted by start, so drawing
-        /// stops at the first one past the right edge.
+        /// One rounded bar per voice line in its lane's row, 2 pt apart like
+        /// clips, with the file's name where it fits, its level as a thin
+        /// line, and a faint mark where a looping line starts over. Lines are
+        /// sorted by start, so drawing stops at the first one past the right edge.
         private func drawVoices(_ gc: inout GraphicsContext, width: CGFloat) {
             for line in index.voices {
                 let x0 = layout.x(line.span.lowerBound), x1 = layout.x(line.span.upperBound)
@@ -372,16 +373,57 @@ private struct StripClips: View, Equatable {
                 let y = Lane.voiceTop + CGFloat(line.row) * (Lane.voiceHeight + Lane.voiceGap)
                 let bar = CGRect(x: x0 + 1, y: y, width: max(x1 - x0 - 2, 2), height: Lane.voiceHeight)
                 gc.fill(Path(roundedRect: bar, cornerRadius: 3, style: .continuous), with: .color(Ink.voice))
+                if line.voice.loops { drawRepeats(&gc, line, bar: bar, width: width) }
                 // The name sits in the part of the bar on screen. 10 pt text is
                 // about 5.5 pt a character; skip bars too short for a few.
                 let left = max(bar.minX, 0) + 5, right = min(bar.maxX, width) - 4
-                guard right - left >= 20 else { continue }
-                drawName(&gc, line.name, in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height))
+                let name = right - left >= 20
+                    ? drawName(&gc, line.name, in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height)) : nil
+                if !line.level.isEmpty { drawLevel(&gc, line.level, bar: bar, width: width, around: name) }
             }
         }
 
+        /// The gain as a line across the bar, on a dB scale so the volume,
+        /// the fades and the ducks all show: the top is 0 dB, the bottom -40 dB
+        /// and silence. Only the points on screen, and one either side.
+        private func drawLevel(_ gc: inout GraphicsContext, _ level: [LevelPoint], bar: CGRect, width: CGFloat, around name: CGRect?) {
+            let top = bar.minY + 2, rise = bar.height - 4
+            var path = Path()
+            for (i, point) in level.enumerated() {
+                if i + 1 < level.count, layout.x(level[i + 1].frame) < 0 { continue }
+                let db = point.gain > 0 ? 20 * log10(point.gain) : -.infinity
+                let x = min(max(layout.x(point.frame), bar.minX), bar.maxX)
+                let p = CGPoint(x: x, y: top + rise * (1 - CGFloat(min(max((db + 40) / 40, 0), 1))))
+                if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
+                if x > width { break }
+            }
+            // It stops short of the name, so the name stays readable.
+            guard let name else { return gc.stroke(path, with: .color(Ink.level), lineWidth: 1) }
+            gc.drawLayer { layer in
+                layer.clip(to: Path(name.insetBy(dx: -3, dy: -2)), options: .inverse)
+                layer.stroke(path, with: .color(Ink.level), lineWidth: 1)
+            }
+        }
+
+        /// A short mark at each place a looping line starts over, when they
+        /// are far enough apart to tell.
+        private func drawRepeats(_ gc: inout GraphicsContext, _ line: TimelineIndex.PlacedVoice, bar: CGRect, width: CGFloat) {
+            let every = line.voice.length, start = line.span.lowerBound
+            guard every > 0, CGFloat(every) * layout.scale >= 4 else { return }
+            var k = max(1, (layout.frame(at: 0) - start) / every)
+            var marks = Path()
+            while start + k * every < line.span.upperBound {
+                let x = layout.x(start + k * every)
+                if x > width { break }
+                marks.addRect(CGRect(x: x - 0.5, y: bar.minY + 3, width: 1, height: bar.height - 6))
+                k += 1
+            }
+            gc.fill(marks, with: .color(Ink.repeatMark))
+        }
+
         /// A name on one line, cut short with "..." when it does not fit.
-        private func drawName(_ gc: inout GraphicsContext, _ name: String, in rect: CGRect) {
+        /// Returns where it went, nil when not even a few letters fit.
+        private func drawName(_ gc: inout GraphicsContext, _ name: String, in rect: CGRect) -> CGRect? {
             func resolved(_ text: String) -> GraphicsContext.ResolvedText {
                 gc.resolve(Text(text).font(.system(size: 10)).foregroundStyle(Theme.secondary))
             }
@@ -392,13 +434,14 @@ private struct StripClips: View, Equatable {
                 // Guess from the average width, then drop letters until it fits.
                 var keep = Int(Double(name.count) * Double(rect.width / measured)) - 2
                 repeat {
-                    guard keep >= 2 else { return }
+                    guard keep >= 2 else { return nil }
                     text = resolved(String(name.prefix(keep)) + "...")
                     measured = text.measure(in: unbounded).width
                     keep -= 1
                 } while measured > rect.width
             }
             gc.draw(text, at: CGPoint(x: rect.minX, y: rect.midY), anchor: .leading)
+            return CGRect(x: rect.minX, y: rect.minY, width: measured, height: rect.height)
         }
 
         /// `2x` or `0.5x` at the clip's bottom left, on a dark pill so it reads
@@ -607,6 +650,7 @@ private struct Layout {
     }
 
     func x(_ frame: Int) -> CGFloat { left + CGFloat(frame) * scale - offset }
+    func x(_ frame: Double) -> CGFloat { left + CGFloat(frame) * scale - offset }
     func frame(at x: CGFloat) -> Int { Int(((x - left + offset) / scale).rounded(.down)) }
 }
 

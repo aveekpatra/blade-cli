@@ -44,10 +44,10 @@ final class Playback {
         let started = CACurrentMediaTime()
         let length = project.length
         building = Task {
-            let composition = try? await builder.build(project, voices: voices)
+            let built = try? await builder.build(project, voices: voices)
             guard !Task.isCancelled else { return }
             defer { building = nil }
-            guard let composition, let store else { return }
+            guard let built, let store else { return }
             // Where the playhead is now, in the new timeline: it was moved
             // to the same footage when the state came, and has played on since.
             let rate = player.rate
@@ -56,9 +56,11 @@ final class Playback {
                 frame += Int(((CACurrentMediaTime() - started) * Double(rate) * fps.value).rounded())
             }
             frame = min(max(frame, 0), max(length - 1, 0))
-            let item = AVPlayerItem(asset: composition)
+            let item = AVPlayerItem(asset: built.composition)
             // Sped clips keep their pitch.
             item.audioTimePitchAlgorithm = .spectral
+            // Voice lines' volume, fades and ducks; nil when all play as they are.
+            item.audioMix = built.audioMix
             // Sought before it is attached, so it starts decoding at the playhead.
             item.seek(to: CompositionBuilder.time(frame, fps), toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
             player.replaceCurrentItem(with: item)

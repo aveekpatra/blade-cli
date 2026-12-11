@@ -91,21 +91,39 @@ The speed is the range's source frames divided by the length. It must fall betwe
 
 `hold <time> <length>` holds the frame at the time still for `<length>`, before it. It adds a clip of that one source frame, muted, so later clips and voice lines move right by the length. `hold end 2s` holds the last frame, for a line that runs past the end. A held frame is a clip like any other: delete it to take the hold out.
 
-## Voiceover
+## Voiceover and music
 
-`voice <files>... [--at <time>] [--gap <time>]` imports sound files and lays them under the picture as voice lines, one after another. The first starts at `--at`, or where the last voice line ends, or at the start. Each next one starts `--gap` after the last ends, default 0. A line must start on a frame of picture.
+`voice <files>... [--at <time>] [--gap <time>]` imports sound files and lays them under the picture as audio lines, one after another on a lane. The first starts at `--at`, or where the lane's last line ends, or at the start. Each next one starts `--gap` after the last ends, default 0. A line must start on a frame of picture. `sound` is another name for `voice`.
 
-`voice v3 --at <time>` places line 3 somewhere else. `unvoice v3...` takes lines out; their files stay in the project. `voices` lists the lines with where they play and what they say.
+The same command sets a line's lane and level with `--lane <n>`, `--volume <dB>`, `--duck <dB>`, `--fade-in <time>`, `--fade-out <time>`, and `--loop` or `--no-loop`. With files it sets them on the new lines. With line ids it changes those lines: `voice v7 v8 --volume -3dB`.
+
+Background music is a sound file on another lane:
+
+```
+blade voice ~/Music/jazz.mp3 --lane 2 --at 0 --volume -20dB --duck -8dB --fade-in 1s --fade-out 3s --loop
+```
+
+`voice v3 --at <time>` places line 3 somewhere else. `unvoice v3...` takes lines out; their files stay in the project. `voices` lists the lines by lane, with where they play, their level and what they say.
 
 The usual way to cut a recording to a voiceover:
 
 1. One sound file per line of the script, so each line can be placed on its own.
 2. `voice` the lines, `voices` to read them, and `find` for the moment on screen each line talks about.
 3. `voice v3 --at <that moment>` for each line, from the first to the last.
-4. Cut what no line needs, and `fit` the picture between lines to their lengths, so each line ends as the next begins.
-5. `voices` again: it flags lines that overlap, run past the end, or were cut.
+4. Cut what no line needs, and speed up the waits, so each line lands on its moment.
+5. `voices` again: it flags lines on one lane that overlap, run past the end, or were cut.
 
-Voice line edits do not go through undo, the same as markers: `voice --at` and `unvoice` change them back. Fit and hold do.
+Audio line edits do not go through undo, the same as markers: `voice --at`, the level flags and `unvoice` change them back. Fit and hold do.
+
+## Checking cuts
+
+`cuts [range]` lists every join on the timeline where the picture does not carry on: each place two clips meet that did not come from one split. For each it compares the last frame before the join with the first frame after, at 640 pixels wide, and gives the share of pixels that differ:
+
+- under 0.1%: `seamless`. Nothing moves across the join.
+- 0.1% to 20%: `jump`. Part of the picture moves: the pointer, a scroll, text being typed, a zoom. These are the joins a viewer notices.
+- 20% and up: `new screen`. The whole picture changes, which reads as a cut on purpose when it follows a click.
+
+The agent looks at every `jump` with `sheet <time> --around 8` and moves the join to a frame where both sides match, or replaces the cut with a speed-up.
 
 ## Undo, redo and restore
 

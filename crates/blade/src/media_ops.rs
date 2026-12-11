@@ -28,6 +28,24 @@ use crate::project::{fingerprint, now_ms};
 /// Tiles per contact sheet image. More than this becomes several images.
 const SHEET_MAX: usize = 48;
 
+/// The part of a line's gain `points` (timeline seconds) from `a` to `b`,
+/// with a point at each end, moved `offset` seconds earlier.
+fn gain_between(points: &[(f64, f32)], a: f64, b: f64, offset: f64) -> Vec<(f64, f32)> {
+    let at = |t: f64| -> f32 {
+        let i = points.partition_point(|p| p.0 <= t);
+        match (i.checked_sub(1).and_then(|j| points.get(j)), points.get(i)) {
+            (Some(p), Some(q)) if q.0 > p.0 => p.1 + (q.1 - p.1) * ((t - p.0) / (q.0 - p.0)) as f32,
+            (Some(p), _) => p.1,
+            (None, Some(q)) => q.1,
+            (None, None) => 1.0,
+        }
+    };
+    let mut out = vec![(a - offset, at(a))];
+    out.extend(points.iter().filter(|p| p.0 > a && p.0 < b).map(|&(t, g)| (t - offset, g)));
+    out.push((b - offset, at(b)));
+    out
+}
+
 pub fn media_error(error: MediaError) -> Error {
     match error {
         MediaError::Offline(path) => Error::coded(
@@ -591,25 +609,40 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             Some(s) => s.parse::<Size>()?,
             None => project.size,
         };
-        // Voice lines under the range, cut to it.
+        // Audio lines under the range, cut to it: one piece per time a
+        // looping line plays its file, each with its levels.
         let mut voices = Vec::new();
         if !a.bool("no_audio") {
+            let offset = seconds(within.start, fps);
             for v in &project.voices {
-                let Some(span) = project.voice_span(v) else {
+                let Some((span, points)) = project.voice_gain(v) else {
                     continue;
                 };
-                let (from, to) = (span.start.max(within.start), span.end.min(within.end));
-                if from >= to {
+                if v.is_empty() {
                     continue;
                 }
-                let s = source(project, &v.source)?;
-                voices.push(VoicePiece {
-                    path: check_online(s)?,
-                    start: seconds(v.src_in + from - span.start, fps),
-                    end: seconds(v.src_in + to - span.start, fps),
-                    at: seconds(from - within.start, fps),
-                });
+                let path = check_online(source(project, &v.source)?)?;
+                let mut start = span.start;
+                while start < span.end {
+                    let end = (start + v.len()).min(span.end);
+                    let (from, to) = (start.max(within.start), end.min(within.end));
+                    if from < to {
+                        voices.push(VoicePiece {
+                            path: path.clone(),
+                            start: seconds(v.src_in + from - start, fps),
+                            end: seconds(v.src_in + to - start, fps),
+                            at: seconds(from, fps) - offset,
+                            gain: if v.is_plain() {
+                                Vec::new()
+                            } else {
+                                gain_between(&points, seconds(from, fps), seconds(to, fps), offset)
+                            },
+                        });
+                    }
+                    start = end;
+                }
             }
+            voices.sort_by(|x, y| x.at.total_cmp(&y.at));
         }
         let scaled = pieces.iter().any(ExportPiece::is_scaled);
         let (codec, why) = pick_codec(

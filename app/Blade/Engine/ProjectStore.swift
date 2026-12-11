@@ -596,7 +596,7 @@ enum Demo {
             Source(id: "s3", name: "IMG_0415.MOV", path: "/Users/me/Movies/IMG_0415.MOV", frames: 2700, status: "ok"),
         ] + ["01-intro", "02-open-settings", "03-pick-a-theme", "04-wrap-up", "05-thanks", "06-outtake"].enumerated().map { i, name in
             Source(id: "s\(i + 4)", name: "\(name).mp3", path: "/Users/me/Voiceover/\(name).mp3", frames: 600, status: "ok")
-        }
+        } + [Source(id: "s10", name: "Slow Morning.m4a", path: "/Users/me/Music/Slow Morning.m4a", frames: 1800, status: "ok")]
         let timeline = [
             // Slowed to half speed.
             Clip(id: "c1", source: "s1", srcIn: 90, srcOut: 276, muted: nil, stretched: 372),
@@ -620,29 +620,33 @@ enum Demo {
             Marker(id: "m4", at: Anchor(source: "s1", frame: 4100), last: nil, text: "Is this the take you want for the ending?",
                    by: "agent", agent: "claude", status: "open", thread: nil, rev: 14, seen: nil),
         ]
-        // A voiceover: lines 2 and 3 overlap, 5 runs past the end and is cut
-        // short, and 6 starts on picture that was cut, so it is off the timeline.
+        // A voiceover: 5 runs past the end and is cut short, and 6 starts on
+        // picture that was cut, so it is off the timeline.
+        // Music on lane 2 from the first frame: quiet, looping every minute,
+        // ducked under the voiceover.
         let voices = [
             Voice(id: "v1", source: "s4", srcIn: 0, srcOut: 252, at: Anchor(source: "s1", frame: 100)),
-            Voice(id: "v2", source: "s5", srcIn: 0, srcOut: 420, at: Anchor(source: "s1", frame: 700)),
+            Voice(id: "v2", source: "s5", srcIn: 0, srcOut: 270, at: Anchor(source: "s1", frame: 700)),
             Voice(id: "v3", source: "s6", srcIn: 0, srcOut: 360, at: Anchor(source: "s1", frame: 1000)),
             Voice(id: "v4", source: "s7", srcIn: 0, srcOut: 300, at: Anchor(source: "s3", frame: 900)),
             Voice(id: "v5", source: "s8", srcIn: 0, srcOut: 330, at: Anchor(source: "s1", frame: 5000)),
             Voice(id: "v6", source: "s9", srcIn: 0, srcOut: 200, at: Anchor(source: "s2", frame: 1000)),
+            Voice(id: "v7", source: "s10", srcIn: 0, srcOut: 1800, at: Anchor(source: "s1", frame: 90),
+                  lane: 2, volume: -18, duck: -10, fadeIn: 1, fadeOut: 2, loops: true),
         ]
         return ProjectState(name: "trip", fps: fps, size: Size(width: 1920, height: 1080), rev: 15,
                             sources: sources, timeline: timeline, markers: markers, voices: voices)
     }()
 
     /// A long project for measuring the timeline: 1,000 clips from three
-    /// sources, 100 notes and 40 voice lines. `BLADE_STATE=big`.
+    /// sources, 100 notes, 40 voice lines and looping music. `BLADE_STATE=big`.
     static let big: ProjectState = {
         let ids = ["s1", "s2", "s3"]
         let sources = ids.enumerated().map { i, id in
             Source(id: id, name: "IMG_04\(20 + i).MOV", path: "/Users/me/Movies/IMG_04\(20 + i).MOV", frames: 60_000, status: "ok")
         } + (0..<40).map { i in
             Source(id: "s\(i + 4)", name: String(format: "%02d-step.mp3", i + 1), path: "/Users/me/Voiceover/\(i + 1).mp3", frames: 900, status: "ok")
-        }
+        } + [Source(id: "s44", name: "Long Drive.mp3", path: "/Users/me/Music/Long Drive.mp3", frames: 5400, status: "ok")]
         let timeline = (0..<1000).map { i in
             let start = (i * 7919) % 59_000
             let frames = 30 + (i * 37) % 90
@@ -655,12 +659,14 @@ enum Demo {
             return Clip(id: "c\(i + 1)", source: ids[i % 3], srcIn: start, srcOut: start + frames,
                         muted: i % 11 == 0 ? true : nil, stretched: stretched)
         }
-        // One line every 25 clips, some long enough to overlap the next.
+        // One line every 25 clips, some long enough to overlap the next, and
+        // music on lane 2 from the first frame, looping and ducked under them.
         let voices = (0..<40).map { i in
             let clip = timeline[i * 25 + 2]
             return Voice(id: "v\(i + 1)", source: "s\(i + 4)", srcIn: 0, srcOut: 150 + (i * 97) % 600,
                          at: Anchor(source: clip.source, frame: clip.srcIn))
-        }
+        } + [Voice(id: "v41", source: "s44", srcIn: 0, srcOut: 5400, at: Anchor(source: timeline[0].source, frame: timeline[0].srcIn),
+                   lane: 2, volume: -18, duck: -10, fadeIn: 1, fadeOut: 2, loops: true)]
         let markers = (0..<100).map { i in
             let clip = timeline[i * 10 + 3]
             let range = i % 4 == 0 ? timeline[i * 10 + 5] : nil

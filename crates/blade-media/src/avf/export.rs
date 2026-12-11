@@ -19,7 +19,9 @@ use objc2_av_foundation::{
     AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetReaderVideoCompositionOutput,
     AVAssetTrack, AVAssetWriter, AVAssetWriterInput, AVAssetWriterStatus, AVFileType,
     AVFileTypeAppleM4V, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaType, AVMediaTypeAudio,
-    AVMediaTypeVideo, AVMutableComposition, AVMutableCompositionTrack, AVMutableVideoComposition,
+    AVAudioMixInputParameters, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
+    AVMutableComposition,
+    AVMutableCompositionTrack, AVMutableVideoComposition,
     AVMutableVideoCompositionInstruction, AVMutableVideoCompositionLayerInstruction,
     AVVideoAllowFrameReorderingKey, AVVideoAverageBitRateKey, AVVideoCodecKey,
     AVVideoCodecTypeAppleProRes422, AVVideoCodecTypeH264, AVVideoCodecTypeHEVC, AVVideoCompositionInstructionProtocol,
@@ -67,7 +69,7 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     }
     if plan.codec == Codec::Copy && plan.audio && !plan.voices.is_empty() {
         return Err(MediaError::Media(
-            "a copy cannot mix in voice lines. Export with --codec h264".into(),
+            "a copy cannot mix in audio lines. Export with --codec h264".into(),
         ));
     }
     let pieces = merge(&plan.pieces);
@@ -80,7 +82,7 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
         }
     }
     let composition = unsafe { AVMutableComposition::composition() };
-    let placed = build(&composition, plan, &pieces, &sources)?;
+    let (placed, mix) = build(&composition, plan, &pieces, &sources)?;
     // Neither AVAssetExportSession nor AVAssetWriter overwrites. The engine
     // owns this path (it is the `.partial` file), so a leftover from a failed
     // run can go.
@@ -92,7 +94,7 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     // would keep each voice track as a stream of its own.
     let mix_voices = plan.audio && !plan.voices.is_empty();
     if matches!(plan.codec, Codec::H264 | Codec::Hevc) || (plan.codec == Codec::ProRes && mix_voices) {
-        return encode(&composition, plan, &placed, progress);
+        return encode(&composition, plan, &placed, mix.as_deref(), progress);
     }
     let session = session(&composition, plan, &placed)?;
     let url = file_url(&plan.out)?;
@@ -141,7 +143,7 @@ fn build<'a>(
     plan: &ExportPlan,
     pieces: &'a [ExportPiece],
     sources: &'a HashMap<PathBuf, Source>,
-) -> Result<Vec<Placed<'a>>> {
+) -> Result<(Vec<Placed<'a>>, Option<Retained<AVMutableAudioMix>>)> {
     let video = add_track(composition, unsafe { AVMediaTypeVideo })?;
     let audio = if plan.audio {
         Some(add_track(composition, unsafe { AVMediaTypeAudio })?)
@@ -189,9 +191,11 @@ fn build<'a>(
             at,
         });
     }
-    if plan.audio {
-        lay_voices(composition, &plan.voices, sources, seconds(cursor))?;
-    }
+    let mix = if plan.audio {
+        lay_voices(composition, &plan.voices, sources, seconds(cursor))?
+    } else {
+        None
+    };
     // An empty audio track can make the export fail; leave it out instead.
     if let (Some(audio), false) = (&audio, any_audio) {
         unsafe { composition.removeTrack(audio) };
@@ -202,20 +206,25 @@ fn build<'a>(
         let first = placed[0].source.video(placed[0].path)?;
         unsafe { video.setPreferredTransform(first.preferredTransform()) };
     }
-    Ok(placed)
+    Ok((placed, mix))
 }
 
 /// Lays voice lines on audio tracks of their own, as few as hold them
 /// without overlap: a line goes on the first track that has ended by the
 /// time it starts, after empty time up to its start. Lines stop at `end`,
-/// the end of the picture: past it there is nothing to compose.
+/// the end of the picture: past it there is nothing to compose. Returns
+/// the audio mix that sets their levels, if any line has one.
 fn lay_voices(
     composition: &AVMutableComposition,
     voices: &[VoicePiece],
     sources: &HashMap<PathBuf, Source>,
     end: f64,
-) -> Result<()> {
+) -> Result<Option<Retained<AVMutableAudioMix>>> {
+    let at_seconds =
+        |s: f64| unsafe { CMTime::new((s * SCALE_TIMESCALE).round() as i64, SCALE_TIMESCALE as i32) };
     let mut tracks: Vec<(Retained<AVMutableCompositionTrack>, CMTime)> = Vec::new();
+    // Volume ramps per track, made when a line on it has a level.
+    let mut levels: Vec<Option<Retained<AVMutableAudioMixInputParameters>>> = Vec::new();
     for voice in voices {
         let source = &sources[&voice.path];
         let Some(sound) = source.audio.as_deref() else {
@@ -233,6 +242,7 @@ fn lay_voices(
             Some(i) => i,
             None => {
                 tracks.push((add_track(composition, unsafe { AVMediaTypeAudio })?, unsafe { CMTime::new(0, 1) }));
+                levels.push(None);
                 tracks.len() - 1
             }
         };
@@ -242,8 +252,35 @@ fn lay_voices(
         }
         unsafe { track.insertTimeRange_ofTrack_atTime_error(range, sound, at) }.map_err(|e| ns_error(&e))?;
         *end = unsafe { at.add(range.duration) };
+        // A ramp holds its last volume, so once a track has levels every
+        // line on it sets its own, full volume when it has none.
+        let full = [(voice.at, 1.0), (voice.at + length, 1.0)];
+        let gain: &[(f64, f32)] = if !voice.gain.is_empty() {
+            &voice.gain
+        } else if levels[lane].is_some() {
+            &full
+        } else {
+            continue;
+        };
+        let params = levels[lane].get_or_insert_with(|| unsafe {
+            AVMutableAudioMixInputParameters::audioMixInputParametersWithTrack(Some(track))
+        });
+        for w in gain.windows(2) {
+            let ((t0, g0), (t1, g1)) = (w[0], w[1]);
+            if t1 > t0 {
+                let span = unsafe { CMTimeRange::new(at_seconds(t0), at_seconds(t1).subtract(at_seconds(t0))) };
+                unsafe { params.setVolumeRampFromStartVolume_toEndVolume_timeRange(g0, g1, span) };
+            }
+        }
     }
-    Ok(())
+    let inputs: Vec<Retained<AVAudioMixInputParameters>> =
+        levels.into_iter().flatten().map(Retained::into_super).collect();
+    if inputs.is_empty() {
+        return Ok(None);
+    }
+    let mix = unsafe { AVMutableAudioMix::audioMix() };
+    unsafe { mix.setInputParameters(&NSArray::from_retained_slice(&inputs)) };
+    Ok(Some(mix))
 }
 
 fn add_track(
@@ -627,6 +664,7 @@ fn encode(
     composition: &AVMutableComposition,
     plan: &ExportPlan,
     placed: &[Placed],
+    mix: Option<&AVMutableAudioMix>,
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<()> {
     let reader = unsafe { AVAssetReader::assetReaderWithAsset_error(composition) }
@@ -675,6 +713,9 @@ fn encode(
         // Sound in a sped-up or slowed piece keeps its pitch.
         if let Ok(spectral) = spectral() {
             unsafe { output.setAudioTimePitchAlgorithm(spectral) };
+        }
+        if let Some(mix) = mix {
+            unsafe { output.setAudioMix(Some(mix)) };
         }
         Retained::into_super(output)
     });

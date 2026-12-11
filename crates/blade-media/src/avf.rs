@@ -52,6 +52,10 @@ impl MediaBackend for Avf {
         motion::motion(path, step)
     }
 
+    fn jumps(&self, joins: &[crate::Join]) -> Result<Vec<f32>> {
+        motion::jumps(joins)
+    }
+
     fn peaks(&self, _: &Path, _: &Path) -> Result<()> {
         // Milestone M2.
         Err(MediaError::NotImplemented("peaks"))

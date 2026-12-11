@@ -42,8 +42,9 @@ The smallest version that is worth using.
 - [ ] Read screen text in scripts other than Latin, such as Cyrillic or Greek
 - [x] `blade speed`: faster or slower clips, with the sound kept at its pitch
 - [x] Voice lines under the picture, `fit` to a line's length, and `hold`
-- [ ] Volume per voice line and per clip, and fades
-- [ ] Background music that ducks under voice lines
+- [x] Lanes, volume, fades, loops and ducking for audio lines, so music is a line like any other
+- [ ] Volume per clip
+- [x] `blade cuts`: how much of the picture jumps at every join
 - [x] `blade text`, `blade transcript` and `blade find "<words>"`, which search both what was said and what was on screen and print times ready to paste. The agent reads the video as text and looks at frames only to place exact cuts.
 - [x] `blade app` to bring the app forward, run it hidden, or quit it
 - [x] One editor at a time: an agent holds the timeline while it works, the person can take over
@@ -53,7 +54,6 @@ The smallest version that is worth using.
 
 ## Later, maybe
 
-- A second audio track for music
 - Per-clip volume
 - ffmpeg backend for Linux and Windows
 - A UI for other systems that speaks the same protocol

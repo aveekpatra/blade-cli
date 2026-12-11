@@ -13,7 +13,7 @@ A project is a folder named `<name>.blade`. It holds one timeline, the list of s
 | `sources` | Imported files. |
 | `timeline` | Clips in play order. |
 | `markers` | Points and ranges with comments. |
-| `voices` | Voice lines: sound files laid under the picture, like a voiceover. |
+| `voices` | Audio lines: sound files laid under the picture, like a voiceover or music. |
 
 The frame rate comes from the first video imported. Blade rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `blade new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
 
@@ -95,9 +95,9 @@ A clip's length is `length` when it is set, and `out - in` when it is not. Its p
 
 A clip's speed is `(out - in) / length`. At 2 it plays twice as fast and takes half the time. Frame k of a clip, counted from its start on the timeline, shows source frame `in + floor(k * (out - in) / length)`. At 2x every other source frame shows; at 0.5x each one shows twice.
 
-## Voice line
+## Audio line
 
-A voice line is a sound file, or part of one, laid under the picture: a line of a voiceover. It plays over the clips and does not take time on the timeline, so the picture can be cut, sped up and slowed down around it.
+An audio line is a sound file, or part of one, laid under the picture: a line of a voiceover, a piece of music, a sound effect. It plays over the clips and does not take time on the timeline, so the picture can be cut, sped up and slowed down around it. The project keeps them under `voices`, and their ids start with `v`, because voice lines came first.
 
 | Field | Meaning |
 |---|---|
@@ -105,10 +105,17 @@ A voice line is a sound file, or part of one, laid under the picture: a line of 
 | `source` | The sound file, a source like any other |
 | `in`, `out` | Source frames it plays, at the project rate |
 | `at` | Source and source frame of the picture it starts on |
+| `lane` | Lane number, from 1. Default 1. Lines on one lane should not overlap. |
+| `volume` | Level in dB, 0 for the file as it is. Default 0. |
+| `duck` | How many dB it drops while a line on another lane plays. Default 0, no duck. |
+| `fade_in`, `fade_out` | Seconds it takes to come up from silence and to go back to it. Default 0. |
+| `loop` | `true` to repeat `in..out` until the end of the timeline. |
 
-A voice line is pinned to the picture it starts on, the way a marker is. If the agent cuts ten seconds before it, it moves left with its picture, so a line about a screen stays with that screen through every later cut and speed change. It always plays at normal speed, so it takes `out - in` frames wherever it starts.
+An audio line is pinned to the picture it starts on, the way a marker is. If the agent cuts ten seconds before it, it moves left with its picture, so a line about a screen stays with that screen through every later cut and speed change. It always plays at normal speed, so it takes `out - in` frames wherever it starts, or runs to the end of the timeline when it loops.
 
-If the frame it starts on is cut, the line is off the timeline: it does not play or export until it is placed again. A line that runs past the end of the timeline is cut short there.
+If the frame it starts on is cut, the line is off the timeline: it does not play or export until it is placed again. A line that runs past the end of the timeline is cut short there, and its fade out ends there.
+
+Background music is a line like any other, usually on lane 2 with a low volume, a duck and a loop. A line with a duck ramps down over 0.3 s before each line on another lane and back up over 0.6 s after it. Lines on other lanes closer together than that share one duck, so the music does not swell between them.
 
 ## Marker
 
