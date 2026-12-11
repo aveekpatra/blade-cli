@@ -1,6 +1,6 @@
 # Blade spec
 
-Blade is a local video cutter for macOS that a person and an agent use together. The person watches, scrubs and leaves comments in a native app. The agent reads the comments and the frames through a CLI and makes the cuts. Both see the same timeline, live.
+Blade is a local video editor for macOS that a person and an agent use together. The person watches, scrubs and leaves comments in a native app. The agent reads the comments and the frames through a CLI, makes the cuts, changes speed and syncs a voiceover. Both see the same timeline, live.
 
 These files say what Blade does and how. Code follows the spec. When the two disagree, fix one of them in the same change.
 
