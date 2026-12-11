@@ -1,26 +1,138 @@
 # Blade
 
-A fast, local video cutter for macOS that you and an agent use together.
+Blade is a video editor for your Mac that you and Claude work in together. You watch the video and leave notes. Claude finds the moments, makes the cuts and syncs a voiceover. You both see the same timeline change as it happens.
 
-![Blade with Claude cutting a screen recording. The title bar says claude is working, and a note from Claude sits on the timeline.](docs/images/blade.png)
+![Blade while Claude edits a screen recording. The title bar says claude is working, and the timeline shows every cut.](docs/images/blade.png)
 
-You watch, scrub and leave comments in the app. The agent reads your comments, looks at frames through the `blade` CLI, and makes the cuts. You both see the same timeline as it changes.
+It is built for screen recordings, demos and talks. Things people ask Claude to do in it:
 
-Blade cuts, trims, joins and reorders. It does not do color, effects, titles or transitions, and it will not.
+- "Cut out the parts where I'm waiting for the page to load."
+- "Remove the bit where I opened Outlook by mistake."
+- "Speed up the slow parts to 4x."
+- "Here are ten voiceover files. Put each one over the screen it talks about and make the video fit them."
+- "Do my notes."
 
-**Status: M1.** The engine opens footage, applies every edit with undo and a crash-safe journal, renders frames and contact sheets, finds still stretches and screen changes, reads the text on screen and transcribes speech on this Mac so an agent can search a video like a document, and exports by copying samples or re-encoding. The app plays projects, shows filmstrips and notes, and sends every key as a request. Audio levels, silence detection and the handoff commands arrive in M2. See the [roadmap](docs/spec/11-roadmap.md).
+Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover under the picture. It does not do color, effects, titles or transitions, and it will not. Use Final Cut or DaVinci Resolve for those.
 
 ## Install
 
-On a Mac with Apple silicon and macOS 26 or later:
+You need a Mac with Apple silicon and macOS 26 or later. Open Terminal and paste this:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/aveekpatra/blade-cli/main/install.sh | sh
 ```
 
-It installs Blade.app, links the `blade` CLI to `~/.local/bin`, and installs the skill for Claude. The download is checked against the release's SHA-256, and the app checks the skill's files each time it starts.
+It takes about a minute and installs three things:
 
-## How it works
+- Blade.app, in your Applications folder.
+- The `blade` command, which Claude uses to edit. It goes in `~/.local/bin`.
+- The Blade skill for Claude, in `~/.claude/skills/blade`. This is how Claude learns to use Blade.
+
+The installer checks the download against the release's SHA-256 before it installs anything. When it finishes, Blade opens.
+
+To update later, run the same command again. To check that everything works, run `blade doctor`.
+
+## Your first edit
+
+1. **Drop a video on the Blade window.** Blade starts a project for it in `~/Movies/Blade`. Your video file stays where it is. Blade reads it and never changes it.
+2. **Open Claude Code** in a terminal (`claude`) or in the Code tab of the Claude desktop app. Ask for what you want, in plain words: "In Blade, cut the waiting out of my recording."
+3. **Watch.** Claude reads the text on screen and what is said, looks at frames, and cuts. Each change shows up on the timeline as it lands.
+4. **Export.** Press Cmd-E and pick where to save, or ask Claude: "Export it as an MP4 to my Desktop."
+
+Blade reads the video in the background as soon as you open it: where the picture changes, the text on screen, and the speech. The first time on a new Mac, reading screen text loads a model, which takes about a minute. After that, a 10-minute recording takes about 25 seconds.
+
+## Working with Claude
+
+### Leave notes
+
+Move the playhead to a moment, press M, type what you want ("cut this", "too slow", "zoom out here") and press Return. Select a stretch first with I and O to put the note on the whole stretch. Then tell Claude "do my notes". It handles each one and replies on the note, so you can see what it did.
+
+### Take over
+
+While Claude works, it holds the timeline, so your edits and its edits don't land on top of each other. You can still play, scrub and leave notes. Hover over the timeline to see what Claude is doing.
+
+To edit yourself, click Take over or press Cmd-. (Command and period). Claude stops editing and waits. When you're done, click Hand back or press Cmd-Return. If you just stop, the timeline goes back to Claude after two minutes without an edit.
+
+### Undo
+
+Cmd-Z undoes the last edit, yours or Claude's. You share one undo history. Notes are never undone, so a "cut this" note stays even after the cut.
+
+## Voiceover
+
+Blade can lay a voiceover under a screen recording and fit the video to it. This is the workflow:
+
+1. Write a script with one line per thing you show.
+2. Make one sound file per line. ElevenLabs works well. So does recording yourself, or the voices built into macOS. Name the files in order: `01.mp3`, `02.mp3`, and so on.
+3. Put them in a folder and ask Claude: "Lay the voiceover in ~/vo over my recording in Blade. Start each line where the screen shows what it talks about, and speed up the video between lines so each line ends as the next one starts."
+
+Claude finds each moment by the text on screen, places the line there, and speeds up or slows down the picture under it. Long waits, like the assistant thinking or a page loading, end up the fastest. The voice keeps its pitch at any speed.
+
+Each line sticks to the frame it starts on. If you cut something earlier in the video, the line moves with its screen and stays in sync.
+
+Volume per line, fades and background music are not in yet.
+
+## Keys
+
+| Key | Does |
+|---|---|
+| Space | Play or pause |
+| J, K, L | Play backward, pause, play forward. Press J or L again to go faster. |
+| Left, Right | One frame back or forward |
+| Shift-Left, Shift-Right | One second back or forward |
+| Up, Down | Previous or next cut |
+| I, O | Start and end of a selection |
+| M | Leave a note |
+| B | Cut at the playhead |
+| Delete | Remove the selection and close the gap |
+| Cmd-Z, Shift-Cmd-Z | Undo, redo |
+| Cmd-. | Take over from Claude |
+| Cmd-Return | Hand back to Claude |
+| Cmd-E | Export |
+| ? | All keys |
+
+With the mouse, you can drag a clip to move it, drag its edge to trim it, and pinch to zoom.
+
+## Exporting
+
+Cmd-E saves an MP4. When the cuts allow it, Blade copies the video without re-encoding, so the export runs at disk speed and loses no quality. When it has to re-encode (other speeds, a voiceover, mixed footage), it uses the Mac's hardware encoder and picks a bit rate from your footage. A 4-minute 1080p screen recording comes out at 40 to 50 MB.
+
+Claude can export other formats for you: HEVC, ProRes, a smaller file, or just part of the timeline.
+
+## Privacy
+
+Blade runs on your Mac and never uploads your video. It reads screen text and transcribes speech with Apple's on-device models.
+
+Claude does see what it asks Blade for: the text on screen, the transcript, and the frames it looks at. That goes to Anthropic like anything else in your Claude conversation.
+
+## If something goes wrong
+
+**`blade: command not found`.** Your shell doesn't look in `~/.local/bin`. Run this, then open a new Terminal window:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
+
+**Claude doesn't know about Blade.** Run `blade skill install`, then start a new Claude session.
+
+**Transcripts fail with "the speech model is not installed".** Turn on Dictation for your language in System Settings, under Keyboard. That downloads the model.
+
+**Anything else.** Run `blade doctor`. It checks the engine, the `blade` command, the skill and the app, and says what to fix.
+
+## Uninstall
+
+```bash
+blade skill uninstall
+```
+
+```bash
+rm -rf /Applications/Blade.app ~/Applications/Blade.app ~/.local/bin/blade
+```
+
+Your projects stay in `~/Movies/Blade` until you delete them. Your original videos are never touched.
+
+## For developers
+
+### How it works
 
 ```
 Blade.app (SwiftUI) ----+
@@ -29,23 +141,25 @@ blade CLI (agent) ------+                                        |
                                               projects, journal, AVFoundation
 ```
 
-- The engine owns every project and is the only thing that writes one. Every edit goes to an append-only journal and is fsynced before the engine answers, so a crash loses nothing that was confirmed.
-- The CLI is the same binary. It starts the engine if needed, sends one request, prints a short answer.
+- The engine owns every project and is the only thing that writes one. Every edit goes to an append-only journal, and the engine syncs it to disk before it answers, so a crash loses nothing that was confirmed.
+- The CLI is the same binary. It starts the engine if needed, sends one request and prints a short answer.
 - The app draws what the engine sends and plays it with AVPlayer.
 
-## What the agent does with it
+What Claude runs, for a taste:
 
 ```bash
-blade markers                          # read your comments
-blade sheet m1 --around 8              # one image: 17 labeled frames around the marker
-blade delete f1859..f1893 --if-rev 15  # cut exactly those frames
+blade markers                             # read the person's notes
+blade sheet m1 --around 8                 # one image: 17 labeled frames around note 1
+blade delete f1859..f1893 --if-rev 15     # cut exactly those frames
 blade done m1 --reply "Cut the cough"
-blade wait                             # until you hand it back
+blade speed 4x "$(blade still --ranges)"  # speed up every wait
+blade voice ~/vo/*.mp3                    # lay a voiceover under the picture
+blade fit v2..v3 v2                       # picture between lines 2 and 3 lasts as long as line 2
 ```
 
-Claude learns the tool from a skill, built the way ego-browser's is. Installing Blade writes it to `~/.claude/skills/blade` with a SHA-256 for every file, and Blade.app puts back any file that goes missing, changes or falls out of date. The skill tells Claude to run `blade skill` for the guide that matches the installed version.
+The skill follows the same layout as ego-browser's. The installer writes it to `~/.claude/skills/blade` with a SHA-256 for every file, and Blade.app puts back any file that goes missing, changes or falls out of date. The skill tells Claude to run `blade skill` for the guide that matches the installed version.
 
-## Build
+### Build
 
 Needs macOS 26, Xcode 26, Rust 1.89 or later, and XcodeGen (`brew install xcodegen`).
 
@@ -54,26 +168,22 @@ make test        # Rust tests
 make cli         # target/release/blade
 make app         # Blade.app with the CLI inside, in build/
 make snapshot    # PNG of the app with demo data, in build/snapshot.png
+make bench VIDEO=<recording>   # time the CLI against the speed targets
+make release     # zipped Release app and SHA256SUMS, in dist/
 ```
 
-Try the CLI:
-
-```bash
-cargo run -p blade -- skill
-cargo run -p blade -- status
-```
-
-## Layout
+### Layout
 
 ```
 crates/blade-core   model, time syntax, timeline edits, journal, protocol types
 crates/blade-media  MediaBackend trait and the AVFoundation backend
 crates/blade        the blade binary: CLI and engine
+helper/             blade-see: screen text and speech on device
 app/                the macOS app (XcodeGen project.yml)
 skill/              SKILL.md for Claude, and the guide `blade skill` prints
 docs/spec/          the spec
 ```
 
-## Spec
+### Spec
 
-Start at [docs/spec/README.md](docs/spec/README.md). The spec is the source of truth; code that disagrees with it is a bug in one or the other.
+Start at [docs/spec/README.md](docs/spec/README.md). The spec is the source of truth. Code that disagrees with it is a bug in one or the other. The [roadmap](docs/spec/11-roadmap.md) lists what is done and what is next.
