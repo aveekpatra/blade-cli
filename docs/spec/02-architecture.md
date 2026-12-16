@@ -68,6 +68,8 @@ Several agents can use Blade at once, each from its own shell, the way several a
 | Settings | `~/Library/Application Support/Blade/settings.json` |
 | Projects | `~/Movies/Blade/<name>.blade/` |
 | Cache | `~/Library/Caches/Blade/` |
+| Updates | `~/Library/Caches/Blade/update/`: the downloaded version before it is installed, and the version before the last update |
+| Update signing key | `~/.config/blade/update-key`, on the machine that makes releases only |
 | Logs | `~/Library/Logs/Blade/engine.log` |
 | CLI binary | `Blade.app/Contents/Helpers/blade`, linked from `~/.local/bin/blade` |
 | Screen text and speech helper | `Blade.app/Contents/Helpers/blade-see`, next to the CLI. Swift, because `SpeechAnalyzer` has no Objective-C API. See [Media](07-media.md). |

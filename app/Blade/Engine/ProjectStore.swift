@@ -564,6 +564,9 @@ final class ProjectStore {
             hoverFrame = 2600
         case "nonotes":
             project.markers = []
+        case "update":
+            activity = nil
+            Updater.shared.pretend("9.9.9")
         case "playing":
             rate = 1
         case "zoom":

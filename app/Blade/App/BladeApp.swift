@@ -11,6 +11,9 @@ struct BladeApp: App {
             .commands {
                 // Shortcuts with a modifier live here. Single keys are handled by
                 // the window so they never fire while a note is being typed.
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates...") { Updater.shared.checkNow() }
+                }
                 CommandGroup(replacing: .newItem) {
                     Button("Add Files...") { Panels.addFiles() }.keyboardShortcut("o")
                 }

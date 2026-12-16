@@ -119,7 +119,7 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$dest/Blade.app/Contents/Helpers/blade" "$HOME/.local/bin/blade"
 "$HOME/.local/bin/blade" skill install
 
-version=$("$HOME/.local/bin/blade" version | head -1 | awk '{print $2}')
+version=$("$HOME/.local/bin/blade" --version | awk '{print $2}')
 log ""
 log "Blade $version is installed."
 log "  app    $dest/Blade.app"

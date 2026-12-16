@@ -971,5 +971,6 @@ fn jobs(engine: &Engine) -> Result<Value> {
     } else {
         render::table(&rows)
     };
-    Ok(json!({ "text": text }))
+    let running = engine.jobs.lock().unwrap().iter().filter(|j| j.is_running()).count();
+    Ok(json!({ "text": text, "running": running }))
 }

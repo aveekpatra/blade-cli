@@ -159,6 +159,15 @@ The picture panel says "Drop videos here", and under it, dimmer, `blade open <fi
 - While a clip or an edge is being dragged, the app draws the drag itself and sends one request when the mouse goes up.
 - If the socket closes, the title bar says "Reconnecting" and the app restarts the engine, waiting 100 ms at first and up to 2 s. Playback keeps going from the last composition.
 
+## Updates
+
+- At launch the app runs `blade update --started`, then `blade update --check` in the background, and checks again every 6 hours while it runs. A failed check, like having no network, shows nothing.
+- When a newer Blade is out, the title bar shows an outlined `Update to 0.5.0` button in white, at the trailing end, when no agent holds the timeline. Its tooltip says Blade will close and open again and that projects stay as they are.
+- A click downloads and checks the update while Blade keeps running; the button says `Downloading`. Then the app starts `blade update` to install it once the app has quit, and quits. The new Blade opens in its place.
+- If the download or the check fails, the button says `Update failed` and its tooltip has the reason. A click tries again.
+- Blade > Check for Updates... checks now and says what it found in an alert, with Update and Later buttons when there is one.
+- Nothing is installed without a click, or without `blade update`.
+
 ## First launch
 
 1. Link `~/.local/bin/blade` to the CLI in the app bundle.
@@ -173,7 +182,7 @@ Debug builds read these environment variables, like LexyOS:
 
 - `BLADE_DEMO=1` loads a built-in demo project and skips the engine.
 - `BLADE_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
-- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips, 100 notes, 40 voice lines and some held frames. States combine with commas, like `big,playing`.
+- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips, 100 notes, 40 voice lines and some held frames, `update` shows the update button for a made-up 9.9.9. States combine with commas, like `big,playing`.
 - `BLADE_TIMING=1` prints how long each timeline draw takes to stderr, in all builds: `clips` for the clip layer, `marks` for the playhead layer.
 
 An agent uses these to look at UI changes without clicking through the app.

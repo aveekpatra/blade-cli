@@ -31,6 +31,7 @@ final class AppModel {
     func startLive() {
         DispatchQueue.global(qos: .utility).async { AppModel.syncSkill() }
         EngineClient.shared.start()
+        Updater.shared.start()
         Task {
             try? await Task.sleep(for: .milliseconds(700))
             if windows.isEmpty { show(ProjectStore(mode: .empty, project: .empty)) }

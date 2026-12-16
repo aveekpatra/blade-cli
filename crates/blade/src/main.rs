@@ -14,6 +14,7 @@ mod project;
 mod render;
 mod skill;
 mod sources;
+mod update;
 mod voice;
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, ReleaseAction};
 use crate::client::VERSION;
 
 fn main() -> ExitCode {
@@ -61,6 +62,26 @@ fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Command::Doctor => return Ok(doctor()),
+        Command::Update { check, rollback, download, wait_pid, started, engine } => {
+            return update::run(update::Options {
+                check: *check,
+                rollback: *rollback,
+                download: *download,
+                wait_pid: *wait_pid,
+                started: *started,
+                engine: *engine,
+                json: cli.json,
+            });
+        }
+        Command::Release { action } => {
+            match action {
+                ReleaseAction::Keygen { key } => update::keygen(&update::key_path(key.as_deref()))?,
+                ReleaseAction::Sign { zip, version, key } => {
+                    update::sign(zip, version, &update::key_path(key.as_deref()))?
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
 

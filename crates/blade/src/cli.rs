@@ -59,6 +59,36 @@ pub enum Command {
     Doctor,
     /// CLI and engine versions.
     Version,
+    /// Install the newest Blade from GitHub, checked against its signature.
+    /// Closes the app and opens it again if it was open.
+    #[serde(skip)]
+    Update {
+        /// Only say whether a newer Blade is out.
+        #[arg(long, conflicts_with = "rollback")]
+        check: bool,
+        /// Put back the version before the last update.
+        #[arg(long)]
+        rollback: bool,
+        /// Download and check the update without installing it. The app's first step.
+        #[arg(long, hide = true)]
+        download: bool,
+        /// Install the downloaded update once this process has quit, then open the app.
+        #[arg(long, hide = true, value_name = "PID")]
+        wait_pid: Option<u32>,
+        /// The app tells the updater it started.
+        #[arg(long, hide = true)]
+        started: bool,
+        /// Replace an older running engine with this build's.
+        #[arg(long, hide = true)]
+        engine: bool,
+    },
+    /// Make release files: a signing key, or the signed update file.
+    #[serde(skip)]
+    #[command(hide = true)]
+    Release {
+        #[command(subcommand)]
+        action: ReleaseAction,
+    },
     /// Run the engine in the foreground. It normally starts by itself.
     #[serde(skip)]
     Serve,
@@ -481,6 +511,25 @@ pub enum SkillAction {
     },
     /// Remove it.
     Uninstall,
+}
+
+#[derive(Subcommand, Debug, Clone, Serialize)]
+pub enum ReleaseAction {
+    /// Make the key pair that signs updates. Prints the public key.
+    Keygen {
+        /// Where to write the private key. Default: ~/.config/blade/update-key.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Print the signed update file for a release zip.
+    Sign {
+        zip: PathBuf,
+        #[arg(long)]
+        version: String,
+        /// The private key. Default: BLADE_UPDATE_KEY, then ~/.config/blade/update-key.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, Serialize)]

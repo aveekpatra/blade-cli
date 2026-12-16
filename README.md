@@ -30,7 +30,18 @@ It takes about a minute and installs three things:
 
 The installer checks the download against the release's SHA-256 before it installs anything. When it finishes, Blade opens.
 
-To update later, run the same command again. To check that everything works, run `blade doctor`.
+To check that everything works, run `blade doctor`.
+
+## Updates
+
+From 0.5.0, Blade updates itself. When a new version is out, an **Update to 0.5.1** button shows in the window's title bar. Click it and Blade downloads the update, closes, and opens again as the new version. Your projects stay as they are. The `blade` command and the Claude skill update with it.
+
+- Blade checks when it opens and every 6 hours. Blade > Check for Updates... checks now.
+- From Terminal: `blade update`, or `blade update --check` to only look.
+- Every update is signed. Blade refuses a download whose signature or SHA-256 does not match.
+- If a new version gives you trouble, `blade update --rollback` puts the one before back.
+
+Copies older than 0.5.0 cannot update themselves. Run the install command above once more.
 
 ## Your first edit
 
@@ -105,6 +116,8 @@ Claude can export other formats for you: HEVC, ProRes, a smaller file, or just p
 ## Privacy
 
 Blade runs on your Mac and never uploads your video. It reads screen text and transcribes speech with Apple's on-device models.
+
+To check for updates, Blade downloads a small file from this project's GitHub releases. It sends nothing about you or your projects.
 
 Claude does see what it asks Blade for: the text on screen, the transcript, and the frames it looks at. That goes to Anthropic like anything else in your Claude conversation.
 

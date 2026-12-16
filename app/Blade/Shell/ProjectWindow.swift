@@ -145,6 +145,9 @@ struct TitleActivity: View {
                     .layoutPriority(2)
                     .padding(.leading, store.activity == nil ? 0 : 6)
             }
+            if store.lock?.holder != .agent {
+                UpdateButton().padding(.leading, 6)
+            }
         }
         .font(.system(size: 12))
         .padding(.trailing, 12)

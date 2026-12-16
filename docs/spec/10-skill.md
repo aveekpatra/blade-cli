@@ -41,6 +41,39 @@ Every skill file is built into the `blade` binary, so the copy inside Blade.app 
 
 `BLADE_VERSION` picks a release, `BLADE_ZIP` installs a zip on disk, and `BLADE_NO_OPEN` skips opening the app. For a private fork, the script reads releases through the GitHub API with `GITHUB_TOKEN`, or the token of a signed-in `gh`. `make release` builds the zip and `SHA256SUMS` in `dist/`.
 
+## Updating Blade
+
+Blade updates itself from GitHub releases. Each update is signed, so a changed file or a copy from anywhere else is refused.
+
+What a release holds, next to `Blade-macos-arm64.zip` and `SHA256SUMS`:
+
+```json
+update-macos-arm64.json
+{"version":"0.5.0","asset":"Blade-macos-arm64.zip","size":31457280,"sha256":"<hex>","signature":"<hex>"}
+```
+
+- The signature is Ed25519, over the text `blade-update`, the version, the asset, the size and the SHA-256, one per line, each line ending in a newline. Signing the version means an old release cannot be passed off as a new one.
+- The public keys Blade trusts are built into the `blade` binary. There is a list, so a new key can be added while the old one still works. The private key stays on the machine that makes releases, in `~/.config/blade/update-key` or the file `BLADE_UPDATE_KEY` names, and is never in the repository. If it is lost, installed copies cannot take updates again, so it is backed up.
+- `make release` builds the zip, then `blade release sign` writes the update file. `blade release keygen` makes a key pair once and prints the public key.
+- Every release uploads all three files. Installed copies read the update file from the latest release, so a release without it is one they never see.
+- `scripts/versions.zsh` stops a release whose app version and CLI version differ, because the updater checks the app's version against the signed one.
+
+`blade update` does the work:
+
+1. Reads `update-macos-arm64.json` from the latest release and checks its signature against the built-in keys. A newer version than this one goes on; anything else stops here.
+2. Downloads the zip with `curl` and refuses it unless its size and SHA-256 match the signed ones. Unpacks it with `ditto` into `~/Library/Caches/Blade/update/staged`, and refuses a Blade.app whose version or bundle id is not the signed one, or whose code signature does not check.
+3. Refuses while an export or other job is running, because the engine restarts.
+4. Closes a running Blade. Moves the installed Blade.app to `~/Library/Caches/Blade/update/previous` and the new one into its place. If the second move fails, the first is undone.
+5. Replaces a running engine with the new one, which opens the same projects. Opens Blade again if it was running.
+6. Waits up to 30 s for the new Blade to say it started (`blade update --started`, which the app runs at launch). If it does not, and Blade is not running, the previous version goes back in place and opens.
+
+- It updates only a Blade.app in an `Applications` folder, where `install.sh` puts it. A development build or a copy elsewhere is left alone, with a message saying so.
+- The CLI is a link into the app and the skill is synced at launch, so both update with the app.
+- `blade update --check` only says whether a newer Blade is out. `blade update --rollback` puts the previous version back. The previous version stays until the next update.
+- Blade downloads the files itself, so they carry no quarantine flag and open without a Gatekeeper warning, the same as with `install.sh`. This is why updates work with ad-hoc signing.
+- `BLADE_UPDATE_URL` reads the update file and the zip from another folder or server, for testing. The signature check is the same. `BLADE_NO_OPEN` swaps the app without opening it.
+- Copies of Blade from before 0.5.0 have no updater. They update by running `install.sh` once more.
+
 ## What the guide teaches
 
 The guide is written the way ego-browser's is: short sections of exact rules, each with its reason, and only commands that work in this build.

@@ -56,29 +56,46 @@ pub fn connect() -> Result<Connection> {
     let info = &connection.engine;
     let rebuilt = info.engine == VERSION && paths::built() > info.built;
     if is_newer(VERSION, &info.engine) || rebuilt {
-        let mut old = connection;
-        // The new engine opens the same projects, so the agent's next
-        // command finds them where it left them.
-        let open: Vec<String> = old
-            .request(&request(0, "projects", Value::Null))
-            .ok()
-            .and_then(|r| r.result)
-            .and_then(|r| r.get("open").cloned())
-            .and_then(|o| o.as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|p| p.get("path")?.as_str().map(String::from))
-            .collect();
-        let _ = old.request(&request(0, "quit", Value::Null));
-        wait_for_exit()?;
-        start_engine()?;
-        let mut fresh = wait_for_engine()?;
-        for path in open {
-            let _ = fresh.request(&request(0, "open", json!({ "paths": [path] })));
-        }
-        return Ok(fresh);
+        return replace(connection);
     }
     Ok(connection)
+}
+
+/// Replaces a running engine of any other version with this build's, as
+/// after `blade update --rollback`. Does nothing when none is running.
+pub fn match_engine() -> Result<()> {
+    if let Ok(connection) = connect_existing() {
+        if connection.engine.engine == VERSION {
+            connect()?;
+        } else {
+            replace(connection)?;
+        }
+    }
+    Ok(())
+}
+
+/// Asks `old` to quit and starts this build's engine in its place.
+fn replace(mut old: Connection) -> Result<Connection> {
+    // The new engine opens the same projects, so the agent's next command
+    // finds them where it left them.
+    let open: Vec<String> = old
+        .request(&request(0, "projects", Value::Null))
+        .ok()
+        .and_then(|r| r.result)
+        .and_then(|r| r.get("open").cloned())
+        .and_then(|o| o.as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| p.get("path")?.as_str().map(String::from))
+        .collect();
+    let _ = old.request(&request(0, "quit", Value::Null));
+    wait_for_exit()?;
+    start_engine()?;
+    let mut fresh = wait_for_engine()?;
+    for path in open {
+        let _ = fresh.request(&request(0, "open", json!({ "paths": [path] })));
+    }
+    Ok(fresh)
 }
 
 /// Sends the parsed command and returns the engine's answer. If the engine
@@ -108,7 +125,7 @@ pub fn send(cli: &Cli) -> Result<Response> {
     }
 }
 
-fn request(id: u64, cmd: &str, args: Value) -> Request {
+pub(crate) fn request(id: u64, cmd: &str, args: Value) -> Request {
     Request {
         id,
         cmd: cmd.into(),
@@ -224,7 +241,7 @@ fn op_id() -> String {
 }
 
 /// Whether version `a` is newer than `b`, comparing dotted numbers.
-fn is_newer(a: &str, b: &str) -> bool {
+pub(crate) fn is_newer(a: &str, b: &str) -> bool {
     let parse = |v: &str| {
         v.split('.')
             .map(|n| n.parse::<u64>().unwrap_or(0))
