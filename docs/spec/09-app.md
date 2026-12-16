@@ -53,6 +53,7 @@ One window per project.
 - Two text styles: 13 pt SF Pro for the title and notes, 12 pt SF Mono for times. Three tones of white: 92% for what matters, 52% for context, 30% for hints.
 - Each color means one thing. Amber is a note from the person. Blue is anything from an agent. White is the playhead and the selection. Done notes turn grey.
 - Dark only.
+- The app icon is a timeline cut by a blade: a tall picture lane over a thin sound lane, on dark grey. The pieces left of the cut are amber and the pieces right of it are blue, the same two inks as the notes. It is an Icon Composer file, `app/Blade/Resources/AppIcon.icon`, so macOS draws it in Liquid Glass and in the dark, tinted and clear styles.
 
 ## Timeline
 
