@@ -324,6 +324,13 @@ struct ProjectState: Codable, Equatable, Sendable {
     var look: Look? = nil
     /// Zooms and transitions on the timeline, worked out by the engine.
     var scene: PictureScene? = nil
+    /// How subtitles look, once they have been styled or made.
+    var subtitleStyle: SubtitleStyle? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case name, fps, size, rev, sources, timeline, markers, voices, filmstrips, last, path, lock, look, scene
+        case subtitleStyle = "subtitle_style"
+    }
 
     static let empty = ProjectState(name: "Blade", fps: Fps(30), size: Size(width: 1920, height: 1080), rev: 0,
                                     sources: [], timeline: [], markers: [])
@@ -379,8 +386,8 @@ struct TimelineIndex: Sendable {
     /// Voice lines on the timeline, by start. Lines whose picture was cut
     /// are left out.
     private(set) var voices: [PlacedVoice] = []
-    /// Rows under the waveform: one for zooms when there are any, then one
-    /// per lane of voice lines in use.
+    /// Rows under the waveform: one for zooms when there are any, one for
+    /// subtitles when there are any, then one per lane of voice lines in use.
     private(set) var voiceRows = 0
     /// Zooms on the timeline, by start, drawn in the first row under the
     /// waveform.
@@ -389,6 +396,13 @@ struct TimelineIndex: Sendable {
     /// when the last clip fades out.
     private(set) var transitions: [(frame: Int, transition: Transition)] = []
     var hasZoomRow: Bool { !zooms.isEmpty }
+    /// Subtitle cues on the timeline, in order, drawn in the row after the
+    /// zooms. None while subtitles are hidden.
+    private(set) var subtitles: [PictureScene.Cue] = []
+    var hasSubtitleRow: Bool { !subtitles.isEmpty }
+    var subtitleRow: Int { hasZoomRow ? 1 : 0 }
+    /// Rows above the voice lines.
+    var effectRows: Int { (hasZoomRow ? 1 : 0) + (hasSubtitleRow ? 1 : 0) }
 
     /// A voice line with where it plays now.
     struct PlacedVoice: Sendable {
@@ -434,12 +448,13 @@ struct TimelineIndex: Sendable {
             if let span, spanByID[marker.id] == nil { spanByID[marker.id] = span }
         }
         zooms = (state.scene?.zooms ?? []).sorted { $0.start < $1.start }
+        subtitles = state.scene?.subtitles ?? []
         for (i, clip) in timeline.enumerated() {
             if let t = clip.transition { transitions.append((starts[i], t)) }
             if i == timeline.count - 1, let t = clip.ending { transitions.append((length, t)) }
         }
         placeVoices(state)
-        if hasZoomRow { voiceRows += 1 }
+        voiceRows += effectRows
     }
 
     /// Each voice line starts where its picture first shows and lasts
@@ -461,7 +476,7 @@ struct TimelineIndex: Sendable {
             guard let start = position(of: voice.at) else { continue }
             let end = voice.loops ? length : min(start + voice.length, length)
             guard end > start else { continue }
-            voices.append(PlacedVoice(voice: voice, span: start..<end, row: (rows[voice.lane] ?? 0) + (hasZoomRow ? 1 : 0),
+            voices.append(PlacedVoice(voice: voice, span: start..<end, row: (rows[voice.lane] ?? 0) + effectRows,
                                       name: names[voice.source] ?? voice.id))
         }
         voices.sort { ($0.span.lowerBound, $0.span.upperBound) < ($1.span.lowerBound, $1.span.upperBound) }

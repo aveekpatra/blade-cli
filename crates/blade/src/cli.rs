@@ -147,7 +147,7 @@ pub enum Command {
         source: Option<String>,
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Draw the zooms, transitions and look on it, as the export will.
+        /// Draw the zooms, transitions, look and subtitles on it, as the export will.
         #[arg(long)]
         effects: bool,
     },
@@ -492,6 +492,56 @@ pub enum Command {
         #[arg(long)]
         off: bool,
     },
+    /// Subtitles from what is said. With no flags, lists the cues and their
+    /// style. --make makes cues from the transcript; the other flags set
+    /// how every cue looks.
+    Subtitles {
+        /// Only this range: to list, or to make cues in.
+        range: Option<String>,
+        /// Make cues from what is said, replacing those in the range.
+        #[arg(long)]
+        make: bool,
+        /// Text color: #ffffff, or white, black, yellow.
+        #[arg(long)]
+        color: Option<String>,
+        /// Box color, or none for no box.
+        #[arg(long)]
+        background: Option<String>,
+        /// The box's opacity, 0 to 1 or a percent.
+        #[arg(long)]
+        opacity: Option<String>,
+        /// bottom, middle or top.
+        #[arg(long)]
+        position: Option<String>,
+        /// Text size, like 4.5% of the height or 48px.
+        #[arg(long)]
+        size: Option<String>,
+        /// Keep them, but do not draw or export them.
+        #[arg(long, conflicts_with = "show")]
+        hide: bool,
+        /// Draw and export them again.
+        #[arg(long)]
+        show: bool,
+        /// Write them as an SRT file.
+        #[arg(long)]
+        srt: Option<PathBuf>,
+    },
+    /// Add a cue over a range, or change one (t3): its words or its range.
+    Subtitle {
+        /// A range for a new cue, or a cue id like t3.
+        target: String,
+        /// The words to show.
+        #[arg(long)]
+        text: Option<String>,
+        /// New footage for a cue already made.
+        #[arg(long)]
+        range: Option<String>,
+    },
+    /// Take cues out: ids like t3, or all.
+    Unsubtitle {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
     /// Play ranges faster or slower: 2x, 0.5x, 150%. 1x is normal speed.
     Speed {
         speed: String,
@@ -661,6 +711,7 @@ impl Command {
                     *background = abs.display().to_string();
                 }
             }
+            Command::Subtitles { srt: Some(srt), .. } => fix(srt),
             Command::Relink { path, .. } => fix(path),
             Command::Export { file, .. } => fix(file),
             _ => {}

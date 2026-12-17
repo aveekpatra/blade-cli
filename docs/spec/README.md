@@ -18,6 +18,7 @@ Read them in this order:
 10. [Agent skill](10-skill.md). How Claude learns to use Blade.
 11. [Roadmap](11-roadmap.md). What ships when.
 12. [Zooms, transitions and the look](12-effects.md). The polish of screen recording tools, after the recording.
+13. [Subtitles](13-subtitles.md). What is said, as text on the picture, made from the transcript.
 
 ## Rules that shape everything
 

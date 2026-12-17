@@ -16,6 +16,8 @@ A project is a folder named `<name>.blade`. It holds one timeline, the list of s
 | `voices` | Audio lines: sound files laid under the picture, like a voiceover or music. |
 | `zooms` | Parts of the picture shown larger for a stretch. See [Zooms, transitions and the look](12-effects.md). |
 | `look` | A frame around the picture: background, padding, rounded corners, shadow. Absent for none. |
+| `subtitles` | Text cues on the picture, each pinned to footage or a voice line. See [Subtitles](13-subtitles.md). |
+| `subtitle_style` | How every cue looks: color, box, position, size, hidden. Absent until set. |
 
 The frame rate comes from the first video imported. Blade rounds it to the nearest of 23.976, 24, 25, 29.97, 30, 50, 59.94 and 60, so a phone video that averages 29.98 fps gives a 29.97 project. `blade new --fps 25` sets it by hand. It cannot change later, because every position in the project is a frame count at that rate.
 
@@ -39,6 +41,7 @@ Every command that takes a time accepts these forms:
 | marker | `m3`, `m3.end` | where marker 3 starts, or one frame past where it ends |
 | voice line | `v2`, `v2.end` | where voice line 2 starts, or one frame past where it ends |
 | zoom | `z3`, `z3.end` | where zoom 3 starts, or one frame past where it ends |
+| subtitle | `t3`, `t3.end` | where subtitle cue 3 starts, or one frame past where it ends |
 | clip | `c4`, `c4.end` | where clip 4 starts, or one frame past where it ends |
 | edge | `start`, `end` | frame 0, or one frame past the last frame |
 | offset | `m3-10f`, `c4.end+0.5s`, `1:02+3f` | any form above, plus or minus frames (`f`) or seconds (`s`) |
@@ -62,6 +65,7 @@ A marker id is also a range, from where the marker starts to where it ends. A cl
 | Marker | `m` and a number | `m3` |
 | Voice line | `v` and a number | `v2` |
 | Zoom | `z` and a number | `z3` |
+| Subtitle cue | `t` and a number | `t3` |
 | Job | `j` and a number | `j7` |
 
 Ids are never reused within a project. A clip keeps its id when it is trimmed or moved. When a clip is split, the left part keeps the id and the right part gets a new one.

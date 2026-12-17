@@ -506,6 +506,43 @@ final class ProjectStore {
         }
     }
 
+    // MARK: Subtitles
+
+    /// Subtitles from what is said in the selection, else on the whole
+    /// timeline. Cues already there are replaced.
+    func makeSubtitles() {
+        guard mayEdit(), index.length > 0 else { return }
+        var args: [String: Any] = ["make": true]
+        if let selection { args["range"] = "f\(selection.lowerBound)..f\(selection.upperBound)" }
+        show(Activity(who: nil, text: "Making subtitles from what is said", tone: .info))
+        send("subtitles", args)
+    }
+
+    /// Whether the project has subtitles, shown or hidden.
+    var hasSubtitles: Bool { !index.subtitles.isEmpty || project.subtitleStyle?.isHidden == true }
+
+    func toggleSubtitles() {
+        guard mayEdit(), hasSubtitles else { return }
+        send("subtitles", [project.subtitleStyle?.isHidden == true ? "show" : "hide": true])
+    }
+
+    /// The black box behind the words, or none.
+    func toggleSubtitleBox() {
+        guard mayEdit(), hasSubtitles else { return }
+        let boxed = (project.subtitleStyle ?? SubtitleStyle()).background != nil
+        send("subtitles", ["background": boxed ? "none" : "#000000"])
+    }
+
+    func placeSubtitles(_ position: String) {
+        guard mayEdit(), hasSubtitles else { return }
+        send("subtitles", ["position": position])
+    }
+
+    func removeSubtitles() {
+        guard mayEdit(), hasSubtitles else { return }
+        send("unsubtitle", ["ids": ["all"]])
+    }
+
     func undo() { if mayEdit() { send("undo") } }
     func redo() { if mayEdit() { send("redo") } }
 

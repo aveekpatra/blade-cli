@@ -9,6 +9,7 @@ pub mod journal;
 pub mod lock;
 pub mod model;
 pub mod protocol;
+pub mod subtitles;
 pub mod time;
 pub mod timeline;
 

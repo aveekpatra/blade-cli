@@ -290,8 +290,8 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
 
 // MARK: frame and sheet
 
-/// `blade frame <time> --effects`: the frame with its zooms, transitions
-/// and look drawn on, as the export will draw it.
+/// `blade frame <time> --effects`: the frame with its zooms, transitions,
+/// look and subtitles drawn on, as the export will draw it.
 fn drawn_frame(engine: &Arc<Engine>, req: &Request, a: &Args, width: u32) -> Result<Value> {
     if a.str("source").is_some() {
         return Err(Error::BadArgs("--effects draws timeline frames; leave out --source".into()));
@@ -840,7 +840,7 @@ fn pick_codec(
     let mismatch = if scaled {
         Some("some clips play at another speed".to_string())
     } else if effects {
-        Some("zooms, transitions or a look are drawn".to_string())
+        Some("zooms, transitions, a look or subtitles are drawn".to_string())
     } else if voices {
         Some("voice lines are mixed in".to_string())
     } else {

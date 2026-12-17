@@ -179,11 +179,11 @@ pub struct ExportPlan {
     pub container: Container,
     /// The engine passes `<file>.partial` and renames it when this returns Ok.
     pub out: PathBuf,
-    /// Zooms, transitions and the look, when there are any.
+    /// Zooms, transitions, the look and subtitles, when there are any.
     pub effects: Option<ExportEffects>,
 }
 
-/// One frame drawn with its zooms, transitions and look, as a JPEG.
+/// One frame drawn with its zooms, transitions, look and subtitles, as a JPEG.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawnFrame {
     pub path: PathBuf,
@@ -285,7 +285,7 @@ pub trait MediaBackend: Send + Sync {
     /// Transcribes the first audio track on the device, sentence by
     /// sentence, with word times.
     fn transcribe(&self, path: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<Sentence>>;
-    /// One frame with its zooms, transitions and look drawn on.
+    /// One frame with its zooms, transitions, look and subtitles drawn on.
     fn drawn_frame(&self, request: &DrawnFrame) -> Result<()> {
         let _ = request;
         Err(MediaError::NotImplemented("drawn frames"))

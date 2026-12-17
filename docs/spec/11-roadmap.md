@@ -62,7 +62,7 @@ What screen recording tools do after the recording, without recording. See [Zoom
 - [x] The look: background color, gradient or image, padding, rounded corners, shadow
 - [x] Drawn in the app as it plays, and in the export with Core Image on the GPU
 - [x] `frame --effects`, so the agent sees what the export will draw
-- [ ] Subtitles: the transcript drawn on the picture, with a rounded box or none, its color and place
+- [x] Subtitles: the transcript drawn on the picture, with a rounded box or none, its color and place. See [Subtitles](13-subtitles.md).
 - [ ] Motion blur on fast camera moves
 - [ ] Pointer smoothing and click effects, which need pointer data from the recording
 

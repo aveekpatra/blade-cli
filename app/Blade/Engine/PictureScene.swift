@@ -92,7 +92,34 @@ struct CameraRect: Codable, Equatable, Sendable {
     }
 }
 
+/// How every subtitle cue looks. Size is a share of the output's height.
+/// See docs/spec/13-subtitles.md.
+struct SubtitleStyle: Codable, Equatable, Sendable {
+    var color = "#ffffff"
+    /// The box color, or none for no box.
+    var background: String? = "#000000"
+    var opacity = 0.75
+    var position = "bottom"
+    var size = 0.045
+    var hidden: Bool? = nil
+
+    var isHidden: Bool { hidden ?? false }
+
+    /// Room around the text and the box's corners in text sizes, the widest
+    /// line, the line height, and the gap to the top or bottom edge. The
+    /// export uses the same numbers.
+    static let padX = 0.45, padY = 0.2, corner = 0.35, widest = 0.8, lineHeight = 1.2, edge = 0.06
+}
+
 struct PictureScene: Codable, Equatable, Sendable {
+    /// A subtitle cue where it is on the timeline now.
+    struct Cue: Codable, Equatable, Sendable, Identifiable {
+        var id: String
+        var start: Int
+        var end: Int
+        var text: String
+    }
+
     struct Move: Codable, Equatable, Sendable {
         var start: Int
         var end: Int
@@ -128,8 +155,24 @@ struct PictureScene: Codable, Equatable, Sendable {
     var blends: [Blend]? = nil
     var zooms: [PlacedZoom]? = nil
     var look: Look? = nil
+    /// Cues in order, when subtitles are shown.
+    var subtitles: [Cue]? = nil
+    var subtitleStyle: SubtitleStyle? = nil
 
-    var isEmpty: Bool { (moves ?? []).isEmpty && (covers ?? []).isEmpty && (blends ?? []).isEmpty && look == nil }
+    enum CodingKeys: String, CodingKey {
+        case moves, covers, blends, zooms, look, subtitles
+        case subtitleStyle = "subtitle_style"
+    }
+
+    var isEmpty: Bool {
+        (moves ?? []).isEmpty && (covers ?? []).isEmpty && (blends ?? []).isEmpty && look == nil && (subtitles ?? []).isEmpty
+    }
+
+    /// The cue showing at timeline time `t`, in frames.
+    func subtitle(at t: Double) -> Cue? {
+        guard let c = Self.last(subtitles, t, start: \.start), t < Double(c.end) else { return nil }
+        return c
+    }
 
     /// Share of a camera move done after `u` of its time: a critically damped
     /// spring scaled to land exactly at 1. The engine's `effects::spring`.

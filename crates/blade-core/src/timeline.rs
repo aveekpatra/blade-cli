@@ -190,6 +190,8 @@ pub struct Ids {
     pub voice: u32,
     #[serde(default)]
     pub zoom: u32,
+    #[serde(default)]
+    pub subtitle: u32,
 }
 
 impl Ids {

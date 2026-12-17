@@ -306,6 +306,7 @@ private struct StripClips: View, Equatable {
 
             if !index.voices.isEmpty { drawVoices(&gc, width: size.width) }
             if index.hasZoomRow { drawZooms(&gc, width: size.width) }
+            if index.hasSubtitleRow { drawSubtitles(&gc, width: size.width) }
             if !index.transitions.isEmpty { drawTransitions(&gc, width: size.width) }
 
             // Selection from I to O, over the voice lines too.
@@ -399,6 +400,22 @@ private struct StripClips: View, Equatable {
                     while text.hasSuffix("0") { text.removeLast() }
                     if text.hasSuffix(".") { text.removeLast() }
                     _ = drawName(&gc, "Zoom \(text)x", in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height))
+                }
+            }
+        }
+
+        /// One bar per subtitle cue in its row, with its words.
+        private func drawSubtitles(_ gc: inout GraphicsContext, width: CGFloat) {
+            let y = Lane.voiceTop + CGFloat(index.subtitleRow) * (Lane.voiceHeight + Lane.voiceGap)
+            for cue in index.subtitles {
+                let x0 = layout.x(cue.start), x1 = layout.x(cue.end)
+                if x0 > width { break }
+                guard x1 >= 0 else { continue }
+                let bar = CGRect(x: x0 + 1, y: y, width: max(x1 - x0 - 2, 2), height: Lane.voiceHeight)
+                gc.fill(Path(roundedRect: bar, cornerRadius: 3, style: .continuous), with: .color(Ink.subtitle))
+                let left = max(bar.minX, 0) + 5, right = min(bar.maxX, width) - 4
+                if right - left >= 24 {
+                    _ = drawName(&gc, cue.text, in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height))
                 }
             }
         }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::effects::{Look, Transition, Zoom, ZoomChange};
+use crate::subtitles::{Pin, Style as SubtitleStyle, Subtitle};
 use crate::model::{Anchor, Marker, MarkerStatus, Mix, Project, Reply, Size, Source, Voice};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
 use crate::timeline::{Clip, Timeline, format_speed};
@@ -113,6 +114,25 @@ pub enum Op {
     /// Sets the frame around the picture, or takes it away.
     Look {
         look: Option<Look>,
+    },
+    /// Takes subtitle cues out and adds others, as one change.
+    Subtitles {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<Subtitle>,
+    },
+    /// Changes one cue's words, or what it is pinned to.
+    Resubtitle {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<Pin>,
+    },
+    /// Sets how subtitles look.
+    SubtitleStyle {
+        style: SubtitleStyle,
     },
     /// Several timeline edits as one change and one undo step.
     Batch {
@@ -727,6 +747,51 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
                 Some(_) => "look set".to_string(),
                 None => "look off".to_string(),
             }
+        }
+        Op::Subtitles { remove, add } => {
+            for id in remove {
+                if p.subtitle(id).is_none() {
+                    return Err(Error::NotFound(format!("no subtitle `{id}`")));
+                }
+            }
+            p.subtitles.retain(|s| !remove.contains(&s.id));
+            for s in add {
+                if p.subtitle(&s.id).is_some() {
+                    return Err(Error::BadArgs(format!("subtitle `{}` already exists", s.id)));
+                }
+                if s.text.trim().is_empty() {
+                    return Err(Error::BadArgs("a subtitle needs some words".into()));
+                }
+                p.ids.subtitle = p.ids.subtitle.max(id_number(&s.id));
+                p.subtitles.push(s.clone());
+            }
+            match (remove.len(), add.len()) {
+                (0, n) => format!("subtitle {}", count(n, "cue")),
+                (n, 0) => format!("unsubtitle {}", count(n, "cue")),
+                (r, a) => format!("subtitles: {} out, {} in", count(r, "cue"), count(a, "cue")),
+            }
+        }
+        Op::Resubtitle { id, text, on } => {
+            let s = p
+                .subtitles
+                .iter_mut()
+                .find(|s| &s.id == id)
+                .ok_or_else(|| Error::NotFound(format!("no subtitle `{id}`")))?;
+            if let Some(text) = text {
+                if text.trim().is_empty() {
+                    return Err(Error::BadArgs("a subtitle needs some words".into()));
+                }
+                s.text = text.clone();
+            }
+            if let Some(on) = on {
+                s.on = on.clone();
+            }
+            format!("subtitle {id} changed")
+        }
+        Op::SubtitleStyle { style } => {
+            style.check()?;
+            p.subtitle_style = Some(style.clone());
+            "subtitle style set".to_string()
         }
         Op::Batch { ops } => {
             if let Some(op) = ops.iter().find(|op| !is_batchable(op)) {

@@ -96,6 +96,9 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "transition" => crate::effects::transition(engine, req, &a),
         "transitions" => crate::effects::transitions(engine, req),
         "look" => crate::effects::look(engine, req, &a),
+        "subtitles" => crate::subtitles::subtitles(engine, req, &a),
+        "subtitle" => crate::subtitles::subtitle(engine, req, &a),
+        "unsubtitle" => crate::subtitles::unsubtitle(engine, req, &a),
         "marker" => media_ops::marker(engine, req, &a),
         "mark" => mark(engine, req, &a),
         "reply" => {
@@ -225,7 +228,7 @@ pub fn source<'a>(p: &'a Project, key: &str) -> Result<&'a Source> {
 /// `m3`, `c4` or `v2` on their own are ranges; anything else is a time.
 fn is_range_id(text: &str) -> bool {
     text.len() > 1
-        && text.starts_with(['m', 'c', 'v', 'z'])
+        && text.starts_with(['m', 'c', 'v', 'z', 't'])
         && text[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -338,6 +341,7 @@ fn reading(req: &Request, a: &Args) -> Option<String> {
         "find" => format!("searching for \"{}\"", a.words("words").join(" ")),
         "text" => format!("reading the screen{}", range("range")),
         "transcript" => format!("reading the transcript{}", range("range")),
+        "subtitles" if a.bool("make") => format!("making subtitles{}", range("range")),
         "still" => format!("finding still stretches{}", range("range")),
         "scenes" => format!("finding screen changes{}", range("range")),
         "motion" => format!("measuring motion{}", range("range")),
@@ -361,6 +365,7 @@ fn editing(cmd: &str) -> Option<&'static str> {
         "zoom" | "unzoom" => "zooming",
         "transition" => "adding transitions",
         "look" => "changing the look",
+        "subtitle" | "unsubtitle" => "changing subtitles",
         "undo" | "redo" | "restore" => "undoing",
         "apply" => "editing",
         "add" | "insert" => "adding footage",
@@ -391,7 +396,7 @@ fn gate(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<()> {
     let Ok(shared) = engine.pick(req.project.as_deref()) else {
         return Ok(());
     };
-    let edit = editing(&req.cmd).is_some() && !req.dry_run;
+    let edit = (editing(&req.cmd).is_some() || crate::subtitles::changes(&req.cmd, a)) && !req.dry_run;
     let now = crate::project::now_ms();
     let mut p = shared.lock().unwrap();
     match req.by {

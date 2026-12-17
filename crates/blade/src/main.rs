@@ -15,6 +15,7 @@ mod project;
 mod render;
 mod skill;
 mod sources;
+mod subtitles;
 mod update;
 mod voice;
 #[cfg(test)]

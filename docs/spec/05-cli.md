@@ -67,7 +67,7 @@ jobs     filmstrip s3 62%
 |---|---|
 | `blade timeline [range]` | Clips in order. Alias `ls`. |
 | `blade sources` | Imported files: codec, size, rate, length, status. |
-| `blade frame <time> [--width 960] [--source <id>] [--out <file>] [--effects]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. With `--effects`, the zooms, transitions and look are drawn on it, as the export draws them. |
+| `blade frame <time> [--width 960] [--source <id>] [--out <file>] [--effects]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. With `--effects`, the zooms, transitions, look and subtitles are drawn on it, as the export draws them. |
 | `blade sheet <range or time> [--count 12 \| --every <time> \| --around <n> \| --scenes] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. With `--scenes`, one tile for the range's first frame and one after each big change, as `scenes` finds them: a storyboard in one command. |
 | `blade sheet <time> <time>...` | One tile per time. |
 | `blade audio <range> [--step 0.5s]` | Loudness in dBFS per step, as text. |
@@ -151,6 +151,9 @@ m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
 | `blade transition <dissolve \| black \| white \| none> <cut>... [--length 0.5s]` | Sets the transition at cuts: a clip id or a time where a clip starts, `start` for a fade in, `end` for a fade out, or `all` for every cut between clips. |
 | `blade transitions` | Every cut with its transition. |
 | `blade look [--background <name \| #rrggbb[,#rrggbb...] \| file>] [--padding 6%] [--radius 1.5%] [--shadow 0.5] [--off]` | Sets the frame around the picture, or prints it with no flags. Padding and radius take a percent of the shorter side or pixels. |
+| `blade subtitles [range] [--make] [--color] [--background <color \| none>] [--opacity] [--position <bottom \| middle \| top>] [--size 4.5%] [--hide \| --show] [--srt <file>]` | Lists the subtitle cues and their style. `--make` makes cues from what is said in the range, replacing those there. The other flags set how every cue looks, and `--srt` writes them to a file. See [Subtitles](13-subtitles.md). |
+| `blade subtitle <range \| t> [--text "..."] [--range <range>]` | Adds a cue over a range, or changes a cue's words or footage. |
+| `blade unsubtitle <t>... \| all` | Takes subtitle cues out. |
 | `blade cuts [range]` | Every join where the picture does not carry on, with how much of the picture jumps across it: `seamless`, `jump` or `new screen`. |
 | `blade voices` | The audio lines by lane: where each plays, how long, its level, and what it says. Flags lines on one lane that overlap, lines past the end, and lines whose picture was cut. |
 | `blade speed <factor> <range>...` | Plays the frames faster or slower: `2x`, `0.5x`, `150%`, from 0.1x to 32x. `1x` sets normal speed. The sound keeps its pitch. |

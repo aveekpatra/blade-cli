@@ -13,7 +13,7 @@ It is built for screen recordings, demos and talks. Things people ask Claude to 
 - "Fade in at the start and out at the end."
 - "Do my notes."
 
-Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover and music under the picture. When you ask for them, it also adds transitions at cuts, zooms, and a background with padding, rounded corners and a shadow. It does not record, and it does not do color grading or titles. Use Final Cut or DaVinci Resolve for those.
+Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover and music under the picture. When you ask for them, it also adds transitions at cuts, zooms, subtitles made from what is said, and a background with padding, rounded corners and a shadow. It does not record, and it does not do color grading or titles. Use Final Cut or DaVinci Resolve for those.
 
 ## Install
 
@@ -35,7 +35,7 @@ To check that everything works, run `blade doctor`.
 
 ## Updates
 
-From 0.5.0, Blade updates itself. When a new version is out, an **Update to 0.6.1** button shows in the window's title bar. Click it and Blade downloads the update, closes, and opens again as the new version. Your projects stay as they are. The `blade` command and the Claude skill update with it.
+From 0.5.0, Blade updates itself. When a new version is out, an **Update to 0.7.1** button shows in the window's title bar. Click it and Blade downloads the update, closes, and opens again as the new version. Your projects stay as they are. The `blade` command and the Claude skill update with it.
 
 - Blade checks when it opens and every 6 hours. Blade > Check for Updates... checks now.
 - From Terminal: `blade update`, or `blade update --check` to only look.
@@ -100,6 +100,14 @@ Ask Claude: "Fade in and out", "Dissolve between the two parts", "Zoom on the Sa
 
 Blade has no pointer data, so it finds where to zoom from the picture itself: where pixels change, and where text sits on screen. The picture in the window shows zooms, transitions and the background as the video plays, the same as the export. Undo takes back transitions; take a zoom or a background away from the Picture menu, or ask Claude.
 
+## Subtitles
+
+Blade can put what is said on the picture: white bold text in a rounded black box at the bottom, made from the transcript it reads on your Mac. Like zooms, they are off until you ask.
+
+Ask Claude: "Add subtitles", "Put the subtitles at the top", "No box, just text", "Fix the subtitle that says a turno". Claude makes them once the cuts are done and reads every cue, since the transcript gets names wrong. Or use the Picture menu: Make Subtitles works on the selection, or the whole video, and the Subtitles menu shows or hides them, turns the box on or off, and moves them to the bottom, middle or top.
+
+Each cue follows its words: cut some of them and the cue gets shorter. The cues show as a row under the waveform, and the picture shows them as the export will draw them. Claude can also save them as an SRT file for sites that take one.
+
 ## Keys
 
 | Key | Does |
@@ -125,7 +133,7 @@ With the mouse, you can drag a clip to move it, drag its edge to trim it, and pi
 
 ## Exporting
 
-Cmd-E saves an MP4. When the cuts allow it, Blade copies the video without re-encoding, so the export runs at disk speed and loses no quality. When it has to re-encode (other speeds, a voiceover, zooms or a background, mixed footage), it uses the Mac's hardware encoder and picks a bit rate from your footage. A 4-minute 1080p screen recording comes out at 40 to 50 MB.
+Cmd-E saves an MP4. When the cuts allow it, Blade copies the video without re-encoding, so the export runs at disk speed and loses no quality. When it has to re-encode (other speeds, a voiceover, zooms, subtitles or a background, mixed footage), it uses the Mac's hardware encoder and picks a bit rate from your footage. A 4-minute 1080p screen recording comes out at 40 to 50 MB.
 
 Claude can export other formats for you: HEVC, ProRes, a smaller file, or just part of the timeline.
 
@@ -210,7 +218,7 @@ make release     # zipped Release app and SHA256SUMS, in dist/
 ### Layout
 
 ```
-crates/blade-core   model, time syntax, timeline edits, zooms and transitions, journal, protocol types
+crates/blade-core   model, time syntax, timeline edits, zooms, transitions and subtitles, journal, protocol types
 crates/blade-media  MediaBackend trait and the AVFoundation backend
 crates/blade        the blade binary: CLI and engine
 helper/             blade-see: screen text and speech on device

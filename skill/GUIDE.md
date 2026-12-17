@@ -40,10 +40,11 @@ While you work you hold the timeline, so the user's edits cannot shift the times
 | `c4`, `c4.end` | where clip 4 starts, or ends |
 | `v2`, `v2.end` | where audio line 2 starts, or ends |
 | `z3`, `z3.end` | where zoom 3 starts, or ends |
+| `t3`, `t3.end` | where subtitle cue 3 starts, or ends |
 | `start`, `end` | the edges of the timeline |
 | `m3-10f`, `c4.end+0.5s` | any of these plus or minus frames or seconds |
 
-A range `a..b` includes `a` and stops before `b`. A note, clip, audio line or zoom id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
+A range `a..b` includes `a` and stops before `b`. A note, clip, audio line, zoom or subtitle id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
 
 ## Find the moment: text first, then frames
 
@@ -255,11 +256,36 @@ blade look --off
 
 Tell the user which zooms, transitions or look you added. Zoom and look changes do not go through undo: change them back with the same commands. Exports with any of these re-encode.
 
+## Subtitles
+
+Blade can put what is said on the picture as subtitles, made from the transcript. Make them only when the user asks. Make them once, after the cuts and the voiceover: cues follow their words through later cuts, but making them again throws away the words you fixed.
+
+```bash
+blade subtitles --make                     # every cue from what is said; or a range: blade subtitles --make 1:00..2:00
+blade subtitles                            # every cue: id, where, words; and the style
+blade subtitle t3 --text "Aturno asks for 5 permissions."   # fix the words of a cue
+blade subtitle 1:02..1:05 --text "Thanks for watching"      # a cue by hand
+blade subtitle t3 --range 1:02..1:06       # pin a cue to other footage
+blade unsubtitle t3                        # or: blade unsubtitle all
+blade subtitles --background none          # no box: white text with a shadow
+blade subtitles --color yellow --position top --size 5% --opacity 0.6
+blade subtitles --hide                     # keep them, but do not draw or export them; --show
+blade subtitles --srt ~/Movies/talk.srt    # write an SRT file, for sites that take one
+blade frame 1:05 --effects                 # the frame as the export will draw it
+```
+
+- Words come from clips that play sound and from voice lines. A muted clip has no subtitles.
+- The transcript gets names and product words wrong. Read every cue with `blade subtitles` and fix each one that is wrong with `subtitle --text`.
+- Look at one cue with `frame --effects` to check the size and place, and that it does not cover what the viewer must read. If it does, move it: `--position top`.
+- The default is white bold text in a rounded black box at 75%, at the bottom, 4.5% of the height. Change it only when the user asks.
+
+Subtitle changes do not go through undo. Exports with subtitles re-encode.
+
 ## Review before you export
 
 1. `blade cuts`: no `jump` you have not looked at.
 2. `blade voices`: nothing overlaps on lane 1, nothing is cut, nothing runs past the end except music that loops.
-3. If there are zooms, `blade zooms`: none is `off`, and each one checked with `frame --effects`.
+3. If there are zooms, `blade zooms`: none is `off`, and each one checked with `frame --effects`. If there are subtitles, `blade subtitles`: none is off, and their words are right.
 4. `blade sheet start..end --count 24`: one look at the whole video. Every task should show its action and its result.
 5. Export and check the length.
 

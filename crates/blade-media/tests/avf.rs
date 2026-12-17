@@ -676,6 +676,9 @@ fn export_draws_zooms_transitions_and_the_look() {
         blends: vec![Blend { start: 40, end: 45, frame: 45, from: 0.0, to: 0.5 }],
         zooms: vec![],
         look: Some(look.clone()),
+        // A subtitle over the first 20 frames, in a black box at the bottom.
+        subtitles: vec![blade_core::subtitles::Placed { id: "t1".into(), start: 0, end: 20, text: "Hello".into() }],
+        subtitle_style: Some(blade_core::subtitles::Style::default()),
     };
     let mut plan = two_pieces(clips, Codec::H264, "effects.mp4");
     plan.effects = Some(ExportEffects {
@@ -707,6 +710,10 @@ fn export_draws_zooms_transitions_and_the_look() {
     let first = pixels(&plan.out, 5);
     assert!(near(pixel(&first, 4, 4), red, 24), "background {:?}", pixel(&first, 4, 4));
     assert!(!near(pixel(&first, 640, 360), red, 24), "the picture shows in the middle");
+    // The subtitle's box darkens the background under the words, at 75%.
+    let boxed = pixel(&first, 640, 671);
+    assert!(near(boxed, [64, 0, 0], 24), "subtitle box {boxed:?}");
+    assert!(near(pixel(&pixels(&plain.out, 5), 640, 671), red, 24), "no subtitle without one");
     // Held zoom: the middle is the picture at twice the size, not as it was.
     let (with_zoom, without) = (pixels(&plan.out, 20), pixels(&plain.out, 20));
     assert!(near(pixel(&with_zoom, 4, 4), red, 24), "the look stays around the zoom");

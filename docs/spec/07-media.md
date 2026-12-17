@@ -102,6 +102,12 @@ On an M1 Pro, 110 s of a 1612x1080 60 fps screen recording with a look on every 
 
 `frame --effects` draws one frame the same way and writes a JPEG, in about half a second.
 
+### Subtitles
+
+Subtitles count as drawing too: with any cue shown, the export re-encodes. Each cue is laid out with Core Text in the bold system font, drawn once into a small bitmap the size of its box, and laid over every frame it shows on, after the look and before a cover. See [Subtitles](13-subtitles.md). On an M1 Pro, 20 s of a 1080p recording with a cue on most frames exported in 6.6 s.
+
+Making cues reads the transcript the same way `transcript` does, so after the first read it takes about 2 s for a minute and a half of speech.
+
 Where the picture changes, for `zoom`, is measured like `motion`: the picture every 0.25 s at 192 pixels wide, and for each pair of samples the share of pixels that changed and the box around them, from the 5th to the 95th percentile of their columns and rows. Only the samples in the range are decoded, on up to four threads. The 10-minute recording above took 11 s for `zoom --auto` over all of it.
 
 `--codec auto` chooses copy when it can and H.264 otherwise.

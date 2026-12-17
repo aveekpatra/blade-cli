@@ -472,6 +472,11 @@ pub struct Scene {
     pub zooms: Vec<PlacedZoom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Subtitle cues on the timeline, in order, when they are shown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<crate::subtitles::Placed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<crate::subtitles::Style>,
 }
 
 /// Linear value from `from` at `start` to `to` at `end`, for `start <= t <= end`.
@@ -492,7 +497,17 @@ fn last_at<T>(items: &[T], t: f64, start: impl Fn(&T) -> Frame) -> Option<&T> {
 impl Scene {
     /// Nothing to draw: every frame shows as it is.
     pub fn is_empty(&self) -> bool {
-        self.moves.is_empty() && self.covers.is_empty() && self.blends.is_empty() && self.look.is_none()
+        self.moves.is_empty()
+            && self.covers.is_empty()
+            && self.blends.is_empty()
+            && self.look.is_none()
+            && self.subtitles.is_empty()
+    }
+
+    /// The subtitle cue showing at `t`, if any.
+    pub fn subtitle(&self, t: f64) -> Option<&crate::subtitles::Placed> {
+        let c = last_at(&self.subtitles, t, |c| c.start)?;
+        (t < c.end as f64).then_some(c)
     }
 
     /// The camera at timeline time `t`, in frames.
@@ -528,18 +543,24 @@ impl Scene {
     }
 }
 
-/// Where a zoom is on the timeline now. Ends in one source: the first run
-/// of clips showing footage between them. Ends in two: both must be on.
+/// Where a zoom is on the timeline now.
 pub fn zoom_span(timeline: &Timeline, z: &Zoom) -> Option<Span> {
-    if z.at.source != z.last.source {
-        let a = timeline.first_position_of(&z.at.source, z.at.frame)?;
-        let b = timeline.first_position_of(&z.last.source, z.last.frame)?;
+    footage_span(timeline, &z.at, &z.last)
+}
+
+/// Where footage from `at` to `last` is on the timeline now. Ends in one
+/// source: the first run of clips showing footage between them. Ends in
+/// two: both must be on.
+pub fn footage_span(timeline: &Timeline, at: &Anchor, last: &Anchor) -> Option<Span> {
+    if at.source != last.source {
+        let a = timeline.first_position_of(&at.source, at.frame)?;
+        let b = timeline.first_position_of(&last.source, last.frame)?;
         return Some(Span::new(a.min(b), a.max(b) + 1));
     }
-    let (lo, hi) = (z.at.frame.min(z.last.frame), z.at.frame.max(z.last.frame));
+    let (lo, hi) = (at.frame.min(last.frame), at.frame.max(last.frame));
     let mut span: Option<Span> = None;
     for (start, clip) in timeline.placed() {
-        let shows = clip.source == z.at.source && clip.src_in <= hi && lo < clip.src_out;
+        let shows = clip.source == at.source && clip.src_in <= hi && lo < clip.src_out;
         if !shows {
             if span.is_some() {
                 break;
@@ -627,6 +648,24 @@ pub fn scene(p: &Project) -> Scene {
             })
             .collect(),
         look: p.look.clone(),
+        ..subtitle_scene(p)
+    }
+}
+
+/// The subtitles part of a scene: nothing when hidden or when there are none.
+fn subtitle_scene(p: &Project) -> Scene {
+    let style = p.subtitle_style.clone().unwrap_or_default();
+    if style.hidden || p.subtitles.is_empty() {
+        return Scene::default();
+    }
+    let subtitles = crate::subtitles::placed(p);
+    if subtitles.is_empty() {
+        return Scene::default();
+    }
+    Scene {
+        subtitles,
+        subtitle_style: Some(style),
+        ..Scene::default()
     }
 }
 

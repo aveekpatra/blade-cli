@@ -41,6 +41,8 @@ enum Ink {
     static let repeatMark = Color.white.opacity(0.22)
     /// Zooms: a little brighter than voice lines, so the two rows read apart.
     static let zoom = Color.white.opacity(0.2)
+    /// Subtitle cues: like zooms, a row of their own.
+    static let subtitle = Color.white.opacity(0.16)
     /// A transition at a cut.
     static let transition = Color.white.opacity(0.85)
 

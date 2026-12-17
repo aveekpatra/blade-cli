@@ -62,6 +62,18 @@ struct BladeApp: App {
                             Button(name.capitalized) { AppModel.shared.active?.setLook(name) }
                         }
                     }
+                    Divider()
+                    Button("Make Subtitles") { AppModel.shared.active?.makeSubtitles() }
+                    Menu("Subtitles") {
+                        Button("Show or Hide") { AppModel.shared.active?.toggleSubtitles() }
+                        Button("Box On or Off") { AppModel.shared.active?.toggleSubtitleBox() }
+                        Divider()
+                        Button("At the Bottom") { AppModel.shared.active?.placeSubtitles("bottom") }
+                        Button("In the Middle") { AppModel.shared.active?.placeSubtitles("middle") }
+                        Button("At the Top") { AppModel.shared.active?.placeSubtitles("top") }
+                        Divider()
+                        Button("Remove All") { AppModel.shared.active?.removeSubtitles() }
+                    }
                 }
                 CommandGroup(replacing: .help) {
                     Button("Keys") { AppModel.shared.active?.showKeys.toggle() }

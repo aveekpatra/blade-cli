@@ -41,6 +41,7 @@ pub struct Placed {
     pub key: String,
     pub video: bool,
     pub audio: bool,
+    pub muted: bool,
 }
 
 impl Placed {
@@ -96,6 +97,7 @@ pub fn clips(
             key: key.to_string(),
             video,
             audio,
+            muted: clip.muted,
         });
     }
     Ok((p.name().to_string(), project.fps, span, placed))

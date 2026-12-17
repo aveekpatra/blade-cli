@@ -490,6 +490,52 @@ fn zooms_transitions_and_the_look() {
 }
 
 #[test]
+fn subtitles_come_from_what_is_said() {
+    let rig = Rig::new("subtitles");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov"), rig.file("b.mov")] }));
+    assert!(rig.ok("subtitles", json!({})).contains("no subtitles"));
+    // Each clip says two sentences: four cues.
+    let text = rig.ok("subtitles", json!({ "make": true }));
+    assert!(text.contains("subtitle 4 cues"), "{text}");
+    let list = rig.ok("subtitles", json!({}));
+    assert!(list.contains("t1    0:01.000..0:02.300") && list.contains("Hello, this is a test."), "{list}");
+    assert!(list.contains("t4    0:15.000..0:16.300"), "{list}");
+    assert!(list.contains("style: white on black 75%, bottom, 4.5% high"), "{list}");
+    // Fixing the words.
+    let text = rig.ok("subtitle", json!({ "target": "t2", "text": "Please cut it." }));
+    assert!(text.contains("subtitle t2 changed"), "{text}");
+    assert!(rig.ok("subtitles", json!({ "range": "4..7" })).contains("Please cut it."));
+    // A muted clip is not heard: making again leaves it out.
+    rig.ok("mute", json!({ "ranges": ["c2"] }));
+    let text = rig.ok("subtitles", json!({ "make": true }));
+    assert!(text.contains("subtitles: 4 cues out, 2 cues in"), "{text}");
+    // The style.
+    let text = rig.ok("subtitles", json!({ "background": "none", "position": "top", "size": "6%" }));
+    assert!(text.contains("style: white with no box, top, 6% high"), "{text}");
+    assert_eq!(rig.code("subtitles", json!({ "color": "plaid" })), "bad_args");
+    assert_eq!(rig.code("subtitles", json!({ "size": "50%" })), "bad_args");
+    // A cue follows its words: cut a second before it.
+    rig.ok("delete", json!({ "ranges": ["0..1"] }));
+    assert!(rig.ok("subtitles", json!({})).contains("t5    0:00.000..0:01.300"));
+    // By hand, and as a range.
+    let text = rig.ok("subtitle", json!({ "target": "8..9", "text": "Thanks" }));
+    assert!(text.contains("subtitle 1 cue"), "{text}");
+    assert_eq!(rig.code("subtitle", json!({ "target": "8..9" })), "bad_args");
+    assert!(rig.ok("sheet", json!({ "target": ["t7"] })).contains("jpg"));
+    // SRT.
+    let srt = rig.dir.join("out.srt");
+    let text = rig.ok("subtitles", json!({ "srt": srt.display().to_string() }));
+    assert!(text.contains("wrote 3 cues"), "{text}");
+    let file = fs::read_to_string(&srt).unwrap();
+    assert!(file.starts_with("1\n00:00:00,000 --> 00:00:01,300\nHello, this is a test.\n"), "{file}");
+    assert!(rig.ok("subtitles", json!({ "hide": true })).contains(", hidden"));
+    rig.ok("unsubtitle", json!({ "ids": ["all"] }));
+    assert!(rig.ok("subtitles", json!({})).contains("no subtitles"));
+    assert_eq!(rig.code("unsubtitle", json!({ "ids": ["t1"] })), "not_found");
+}
+
+#[test]
 fn music_is_a_line_on_another_lane() {
     let rig = Rig::new("lanes");
     rig.ok("new", json!({ "name": "trip", "fps": "30" }));

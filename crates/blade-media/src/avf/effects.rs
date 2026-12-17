@@ -1,10 +1,11 @@
-//! Draws zooms, transitions and the look onto exported frames with Core
+//! Draws zooms, transitions, the look and subtitles onto exported frames with Core
 //! Image on the GPU, between the reader and the encoder. See
 //! docs/spec/12-effects.md for the order and the numbers.
 //!
 //! Core Image measures from the bottom left; the scene measures from the
 //! top left, so every rectangle is turned over on the way in.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
@@ -48,6 +49,9 @@ pub struct Renderer {
     held: HashMap<Frame, Retained<CIImage>>,
     /// Buffers to draw into, made like the frames the reader hands over.
     pool: Option<(u32, CFRetained<CVPixelBufferPool>)>,
+    /// The subtitle cue last drawn, by id, placed on the canvas. Cues last
+    /// seconds, so each is drawn once.
+    caption: RefCell<Option<(String, Option<Retained<CIImage>>)>>,
 }
 
 fn ns_number(v: f64) -> Retained<NSNumber> {
@@ -121,6 +125,7 @@ impl Renderer {
             picture: CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)),
             held: HashMap::new(),
             pool: None,
+            caption: RefCell::new(None),
         };
         if let Some(look) = &effects.scene.look {
             renderer.prepare_look(look)?;
@@ -258,7 +263,30 @@ impl Renderer {
     pub fn draws(&self, t: Frame) -> bool {
         let scene = &self.effects.scene;
         let t = t as f64;
-        scene.look.is_some() || !scene.camera(t).is_full() || scene.cover(t).is_some() || scene.blend(t).is_some()
+        scene.look.is_some()
+            || !scene.camera(t).is_full()
+            || scene.cover(t).is_some()
+            || scene.blend(t).is_some()
+            || scene.subtitle(t).is_some()
+    }
+
+    /// The cue showing on timeline frame `t`, drawn and placed on the canvas.
+    fn caption(&self, t: f64) -> Option<Retained<CIImage>> {
+        let scene = &self.effects.scene;
+        let (cue, style) = (scene.subtitle(t)?, scene.subtitle_style.as_ref()?);
+        let mut cached = self.caption.borrow_mut();
+        if cached.as_ref().is_none_or(|(id, _)| *id != cue.id) {
+            // A cue that cannot be drawn is left out, not the whole export.
+            let drawn = super::caption::draw(&cue.text, style, self.width, self.height)
+                .ok()
+                .flatten()
+                .map(|c| {
+                    let image = unsafe { CIImage::imageWithCGImage(&c.image) };
+                    transform(&image, scale_then_move(1.0, 1.0, c.x, c.y))
+                });
+            *cached = Some((cue.id.clone(), drawn));
+        }
+        cached.as_ref().and_then(|(_, image)| image.clone())
     }
 
     /// Draws timeline frame `t` from `source` into a new buffer.
@@ -332,6 +360,10 @@ impl Renderer {
                 "CIBlendWithMask",
                 &[("inputBackgroundImage", &**base), ("inputMaskImage", &**mask)],
             );
+        }
+
+        if let Some(caption) = self.caption(t_f) {
+            image = unsafe { caption.imageByCompositingOverImage(&image) };
         }
 
         if let Some((kind, alpha)) = scene.cover(t_f) {

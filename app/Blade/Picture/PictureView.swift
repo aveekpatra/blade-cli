@@ -11,6 +11,7 @@ struct PictureView: View {
     var body: some View {
         GeometryReader { geo in
             picture
+                .overlay { SubtitleOverlay(size: geo.size).allowsHitTesting(false) }
                 .contentShape(Theme.panel)
                 .onTapGesture(coordinateSpace: .local) { location in
                     // Option-click aims the zoom under the playhead at that point.
@@ -79,6 +80,59 @@ struct PictureView: View {
             Text("Drop videos here").font(.system(size: 13)).foregroundStyle(Theme.secondary)
             Text("blade open <files>").font(.mono(11)).foregroundStyle(Theme.tertiary)
         }
+    }
+}
+
+/// The subtitle cue under the playhead, drawn over the output frame the way
+/// the export draws it. Its own view, because it follows the playhead.
+private struct SubtitleOverlay: View {
+    @Environment(ProjectStore.self) private var store
+    var size: CGSize
+
+    var body: some View {
+        let scene = store.project.scene
+        if let cue = scene?.subtitle(at: Double(store.playhead)), let style = scene?.subtitleStyle {
+            let w = CGFloat(max(store.project.size.width, 1)), h = CGFloat(max(store.project.size.height, 1))
+            let scale = min(size.width / w, size.height / h)
+            let canvas = CGRect(x: (size.width - w * scale) / 2, y: (size.height - h * scale) / 2,
+                                width: w * scale, height: h * scale)
+            caption(cue.text, style: style, canvas: canvas)
+        }
+    }
+
+    private func caption(_ text: String, style: SubtitleStyle, canvas: CGRect) -> some View {
+        let size = style.size * canvas.height
+        let padX = SubtitleStyle.padX * size, padY = SubtitleStyle.padY * size
+        let rgb = Background.rgb(style.color) ?? (1, 1, 1)
+        let box = style.background.flatMap(Background.rgb)
+        let edge = SubtitleStyle.edge * canvas.height
+        let alignment: Alignment = switch style.position {
+        case "top": .top
+        case "middle": .center
+        default: .bottom
+        }
+        return Text(text)
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(Color(red: rgb.0, green: rgb.1, blue: rgb.2))
+            .multilineTextAlignment(.center)
+            .lineSpacing(size * (SubtitleStyle.lineHeight - 1.2))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, padX)
+            .padding(.vertical, padY)
+            // The box hugs the lines: the frame that limits their width
+            // comes after it.
+            .background {
+                if let box {
+                    RoundedRectangle(cornerRadius: SubtitleStyle.corner * size, style: .continuous)
+                        .fill(Color(red: box.0, green: box.1, blue: box.2).opacity(style.opacity))
+                }
+            }
+            .shadow(color: .black.opacity(box == nil ? 0.85 : 0), radius: 0.09 * size, y: 0.04 * size)
+            .frame(maxWidth: SubtitleStyle.widest * canvas.width)
+            .padding(alignment == .center ? 0 : edge)
+            .frame(width: canvas.width, height: canvas.height, alignment: alignment)
+            .offset(x: canvas.minX, y: canvas.minY)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

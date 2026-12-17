@@ -260,10 +260,14 @@ struct Shown {
 
 /// One spoken word on the timeline. `sentence` tells sentences apart, and
 /// a cut inside a sentence makes two.
-struct Said {
-    span: Span,
-    text: String,
-    sentence: (usize, usize),
+pub(crate) struct Said {
+    pub span: Span,
+    pub text: String,
+    pub sentence: (usize, usize),
+    /// From a muted clip: in the transcript, but not heard.
+    pub muted: bool,
+    /// The voice line it is from.
+    pub voice: Option<String>,
 }
 
 fn frame_at(seconds: f64, fps: Fps) -> Frame {
@@ -310,7 +314,7 @@ fn shown(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(F
 }
 
 /// The spoken words in the range, and whether any clip there has audio.
-fn said(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(Fps, Vec<Said>, bool)> {
+pub(crate) fn said(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(Fps, Vec<Said>, bool)> {
     let (project, fps, span, clips) = motion::clips(engine, req, target)?;
     let audio = clips.iter().any(|c| c.audio);
     let mut found = Vec::new();
@@ -329,6 +333,8 @@ fn said(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(Fp
                     span: piece,
                     text: word.text.clone(),
                     sentence: (ci, *si),
+                    muted: c.muted,
+                    voice: None,
                 });
             }
         }
@@ -358,6 +364,8 @@ fn said(engine: &Arc<Engine>, req: &Request, target: Option<&str>) -> Result<(Fp
                     span: piece,
                     text: word.text.clone(),
                     sentence: (clips.len() + vi, *si),
+                    muted: false,
+                    voice: Some(v.id.clone()),
                 });
             }
         }

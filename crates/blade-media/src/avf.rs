@@ -6,6 +6,7 @@
 //! Each call runs inside an autorelease pool because the engine's threads
 //! have none of their own.
 
+mod caption;
 mod decode;
 mod draw;
 mod effects;

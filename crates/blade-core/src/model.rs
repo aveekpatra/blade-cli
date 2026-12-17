@@ -6,6 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::effects::{Look, Zoom, zoom_span};
+use crate::subtitles::Subtitle;
 use crate::time::{Anchors, Fps, Frame, Span};
 use crate::timeline::{Ids, Places, Timeline};
 use crate::{Error, Result};
@@ -213,6 +214,12 @@ pub struct Project {
     /// A frame around the picture, or none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<Look>,
+    /// Text cues on the picture. See docs/spec/13-subtitles.md.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subtitles: Vec<Subtitle>,
+    /// How they look; none is the default style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<crate::subtitles::Style>,
     pub ids: Ids,
     /// No frame rate was given at creation: the first video sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -372,6 +379,8 @@ impl Project {
             voices: Vec::new(),
             zooms: Vec::new(),
             look: None,
+            subtitles: Vec::new(),
+            subtitle_style: None,
             ids: Ids::default(),
             auto_format: false,
         }
@@ -404,6 +413,10 @@ impl Project {
 
     pub fn zoom(&self, id: &str) -> Option<&Zoom> {
         self.zooms.iter().find(|z| z.id == id)
+    }
+
+    pub fn subtitle(&self, id: &str) -> Option<&Subtitle> {
+        self.subtitles.iter().find(|s| s.id == id)
     }
 
     pub fn voice(&self, id: &str) -> Option<&Voice> {
@@ -495,6 +508,7 @@ impl Anchors for Project {
             Some(b'c') => self.timeline.span_of(id),
             Some(b'm') => self.marker(id).and_then(|m| self.place(m).span()),
             Some(b'z') => self.zoom(id).and_then(|z| zoom_span(&self.timeline, z)),
+            Some(b't') => self.subtitle(id).and_then(|s| crate::subtitles::span(self, s)),
             // The picture a voice line plays over, up to the end.
             Some(b'v') => self
                 .voice(id)

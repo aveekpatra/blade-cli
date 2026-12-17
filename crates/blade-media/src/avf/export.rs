@@ -72,7 +72,7 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     let draws = plan.effects.as_ref().is_some_and(|e| !e.scene.is_empty());
     if plan.codec == Codec::Copy && draws {
         return Err(MediaError::Media(
-            "a copy cannot draw zooms, transitions or a look. Export with --codec h264".into(),
+            "a copy cannot draw zooms, transitions, a look or subtitles. Export with --codec h264".into(),
         ));
     }
     if plan.codec == Codec::Copy && plan.audio && !plan.voices.is_empty() {

@@ -118,7 +118,7 @@ Markers are called notes in the app. The person thinks "leave a note here", not 
 
 Single-letter keys are handled by the window, not by menu shortcuts, so they never fire while the person types a note.
 
-The Picture menu holds the same zoom and transition actions, dips to white, fades at the start and end, and the look's backgrounds, so each is a click away. Fine changes to zooms and the look go through the agent or the CLI.
+The Picture menu holds the same zoom and transition actions, dips to white, fades at the start and end, the look's backgrounds, and subtitles: make them from the selection or the whole timeline, show or hide them, turn their box on or off, place them at the bottom, middle or top, or remove them. Fine changes to zooms, the look and the words of a cue go through the agent or the CLI.
 
 Mouse: click the picture's play button, or the 5 s buttons beside it. Click the notes lane to leave a note there. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. On a clip at another speed the edge follows the pointer and the app turns the distance into source frames by the clip's speed. Pinch to zoom. Drop files anywhere on the window to add them to the end.
 
@@ -146,6 +146,10 @@ Several agents can work at once, the way several agents can drive ego-browser. E
 The picture shows them as the video plays, as the export will draw them: the look behind and around the picture, the camera moving in and out, dips and fades over the frame, and a dissolve's held frame over the picture. The video plays into an `AVPlayerLayer` as before; the camera moves that layer inside a layer clipped to the picture's rounded corners, and plain layers draw the background, the shadow, the held frame and the cover. A display link sets them once per screen refresh from the player's time, and runs only while the project has moves, covers or dissolves. Nothing is decoded twice: the held frames of dissolves are decoded once from the composition. Motion blur is not drawn, in the app or the export.
 
 On the timeline, zooms are a row of bars under the waveform, above the audio lines, each with its scale, like `Zoom 2x`. A transition is a small white diamond on the top edge of the clips at its cut, inside the strip for the fades at the start and the end.
+
+## Subtitles
+
+The cue under the playhead is drawn over the picture by SwiftUI, with the numbers the export uses: the bold system font at the style's size of the output's height, lines no wider than 80% of it, the rounded box or a shadow, and the same place at the bottom, middle or top. It sits over the output frame, so a zoom does not move it. On the timeline, cues are a row of bars after the zoom row, each with its words. See [Subtitles](13-subtitles.md).
 
 ## Motion
 

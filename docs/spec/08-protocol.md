@@ -46,7 +46,7 @@ After `{"id": 1, "cmd": "subscribe", "project": "trip"}` a client gets events fo
 
 | Event | Sent when | Carries |
 |---|---|---|
-| `state` | after every change, and to a new subscriber | the whole project, plus `path`, `filmstrips` by source id, `last`: who made the last change and what it was, and `scene`: the zooms and transitions worked out on the timeline, when there are any (see [Zooms, transitions and the look](12-effects.md)) |
+| `state` | after every change, and to a new subscriber | the whole project, plus `path`, `filmstrips` by source id, `last`: who made the last change and what it was, and `scene`: the zooms, transitions and subtitle cues worked out on the timeline, when there are any (see [Zooms, transitions and the look](12-effects.md) and [Subtitles](13-subtitles.md)) |
 | `opened`, `closed` | a project opens or closes | project name and path |
 | `job` | export or analysis progress | job id, kind (`export`, `filmstrip`, `motion`, `text`, `transcript`), progress from 0 to 1, status, detail |
 | `activity` | an agent reads frames, sheets, text or the transcript, or searches | project, agent name, a short text like `looking at 0:09..0:20` |
