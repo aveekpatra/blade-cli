@@ -3,6 +3,7 @@
 
 pub mod analysis;
 pub mod edit;
+pub mod effects;
 pub mod error;
 pub mod journal;
 pub mod lock;

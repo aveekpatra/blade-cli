@@ -153,6 +153,9 @@ struct StateBody<'a> {
     lock: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     last: Option<Value>,
+    /// Zooms and transitions worked out on the timeline, for the app.
+    #[serde(skip_serializing_if = "blade_core::effects::Scene::is_empty")]
+    scene: blade_core::effects::Scene,
 }
 
 /// Events that only matter as their newest copy, keyed so a newer one
@@ -513,6 +516,7 @@ impl Engine {
                 path: p.path.display().to_string(),
                 lock: p.lock_json(),
                 last,
+                scene: blade_core::effects::scene(p.project()),
             },
         };
         let key = format!("state:{name}");

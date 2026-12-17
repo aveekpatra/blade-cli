@@ -45,6 +45,24 @@ struct BladeApp: App {
                     Divider()
                     Button("Export...") { Panels.export() }.keyboardShortcut("e")
                 }
+                CommandMenu("Picture") {
+                    Button("Zoom Here") { AppModel.shared.active?.addZoom() }
+                    Button("Remove Zoom Here") { AppModel.shared.active?.removeZoom() }
+                    Divider()
+                    Button("Dissolve at Cut") { AppModel.shared.active?.setTransition("dissolve") }
+                    Button("Dip to Black at Cut") { AppModel.shared.active?.setTransition("black") }
+                    Button("Dip to White at Cut") { AppModel.shared.active?.setTransition("white") }
+                    Button("Fade In at Start") { AppModel.shared.active?.setFade(atEnd: false) }
+                    Button("Fade Out at End") { AppModel.shared.active?.setFade(atEnd: true) }
+                    Divider()
+                    Menu("Look") {
+                        Button("None") { AppModel.shared.active?.setLook(nil) }
+                        Divider()
+                        ForEach(["graphite", "dusk", "ocean", "mint", "sand", "paper", "black"], id: \.self) { name in
+                            Button(name.capitalized) { AppModel.shared.active?.setLook(name) }
+                        }
+                    }
+                }
                 CommandGroup(replacing: .help) {
                     Button("Keys") { AppModel.shared.active?.showKeys.toggle() }
                 }

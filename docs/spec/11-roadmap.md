@@ -52,6 +52,20 @@ The smallest version that is worth using.
 - [ ] Ask which language to transcribe when the Mac's language has no model
 - [ ] Frame-exact copy export without edit lists, by re-encoding only the frames around each cut
 
+## M4: polish
+
+What screen recording tools do after the recording, without recording. See [Zooms, transitions and the look](12-effects.md).
+
+- [x] Zooms pinned to footage, with spring moves in and out, and pans between zooms close together
+- [x] `zoom --auto` from where the picture changes, `--on` from screen text, `--at` by hand
+- [x] Transitions at cuts: dissolve, dip to black or white, fades at the start and end, through undo
+- [x] The look: background color, gradient or image, padding, rounded corners, shadow
+- [x] Drawn in the app as it plays, and in the export with Core Image on the GPU
+- [x] `frame --effects`, so the agent sees what the export will draw
+- [ ] Subtitles: the transcript drawn on the picture, with a rounded box or none, its color and place
+- [ ] Motion blur on fast camera moves
+- [ ] Pointer smoothing and click effects, which need pointer data from the recording
+
 ## Later, maybe
 
 - Per-clip volume

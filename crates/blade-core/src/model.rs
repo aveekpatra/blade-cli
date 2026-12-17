@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::effects::{Look, Zoom, zoom_span};
 use crate::time::{Anchors, Fps, Frame, Span};
 use crate::timeline::{Ids, Places, Timeline};
 use crate::{Error, Result};
@@ -206,6 +207,12 @@ pub struct Project {
     pub markers: Vec<Marker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<Voice>,
+    /// Parts of the picture shown larger. See docs/spec/12-effects.md.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
+    /// A frame around the picture, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Look>,
     pub ids: Ids,
     /// No frame rate was given at creation: the first video sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -363,6 +370,8 @@ impl Project {
             timeline: Timeline::default(),
             markers: Vec::new(),
             voices: Vec::new(),
+            zooms: Vec::new(),
+            look: None,
             ids: Ids::default(),
             auto_format: false,
         }
@@ -391,6 +400,10 @@ impl Project {
             source: clip.source.clone(),
             frame: clip.source_at(offset),
         })
+    }
+
+    pub fn zoom(&self, id: &str) -> Option<&Zoom> {
+        self.zooms.iter().find(|z| z.id == id)
     }
 
     pub fn voice(&self, id: &str) -> Option<&Voice> {
@@ -481,6 +494,7 @@ impl Anchors for Project {
         match id.as_bytes().first() {
             Some(b'c') => self.timeline.span_of(id),
             Some(b'm') => self.marker(id).and_then(|m| self.place(m).span()),
+            Some(b'z') => self.zoom(id).and_then(|z| zoom_span(&self.timeline, z)),
             // The picture a voice line plays over, up to the end.
             Some(b'v') => self
                 .voice(id)
@@ -538,6 +552,8 @@ mod tests {
                 src_in: 0,
                 src_out: 300,
                 length: None,
+                transition: None,
+                ending: None,
                 muted: false,
             },
             Clip {
@@ -546,6 +562,8 @@ mod tests {
                 src_in: 0,
                 src_out: 300,
                 length: None,
+                transition: None,
+                ending: None,
                 muted: false,
             },
         ];

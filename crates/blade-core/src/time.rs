@@ -298,7 +298,7 @@ fn is_frame_number(text: &str) -> bool {
 fn is_id(text: &str) -> bool {
     let core = text.strip_suffix(".end").unwrap_or(text);
     core.len() > 1
-        && core.starts_with(['m', 'c', 'v'])
+        && core.starts_with(['m', 'c', 'v', 'z'])
         && core[1..].bytes().all(|b| b.is_ascii_digit())
 }
 

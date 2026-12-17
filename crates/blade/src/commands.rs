@@ -90,6 +90,12 @@ fn run(engine: &Arc<Engine>, req: &Request) -> Result<Value> {
         "unvoice" => crate::voice::unvoice(engine, req, &a),
         "voices" => crate::voice::voices(engine, req, &a),
         "cuts" => crate::cuts::cuts(engine, req, &a),
+        "zoom" => crate::effects::zoom(engine, req, &a),
+        "unzoom" => crate::effects::unzoom(engine, req, &a),
+        "zooms" => crate::effects::zooms(engine, req),
+        "transition" => crate::effects::transition(engine, req, &a),
+        "transitions" => crate::effects::transitions(engine, req),
+        "look" => crate::effects::look(engine, req, &a),
         "marker" => media_ops::marker(engine, req, &a),
         "mark" => mark(engine, req, &a),
         "reply" => {
@@ -219,7 +225,7 @@ pub fn source<'a>(p: &'a Project, key: &str) -> Result<&'a Source> {
 /// `m3`, `c4` or `v2` on their own are ranges; anything else is a time.
 fn is_range_id(text: &str) -> bool {
     text.len() > 1
-        && text.starts_with(['m', 'c', 'v'])
+        && text.starts_with(['m', 'c', 'v', 'z'])
         && text[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -269,7 +275,7 @@ pub fn commit(
 }
 
 /// Several changes in a row, each one built from the project as the last left it.
-fn commit_each(
+pub fn commit_each(
     engine: &Engine,
     req: &Request,
     shared: &Shared,
@@ -352,6 +358,9 @@ fn editing(cmd: &str) -> Option<&'static str> {
         "fit" => "fitting to time",
         "hold" => "holding a frame",
         "voice" | "unvoice" => "placing the voiceover",
+        "zoom" | "unzoom" => "zooming",
+        "transition" => "adding transitions",
+        "look" => "changing the look",
         "undo" | "redo" | "restore" => "undoing",
         "apply" => "editing",
         "add" | "insert" => "adding footage",
@@ -561,6 +570,7 @@ fn build_edit(cmd: &str, a: &Args, p: &Project) -> Result<Op> {
             at: time(p, a.need("at")?)?,
             length: crate::voice::length(p, a.need("length")?)?,
         },
+        "transition" => crate::effects::transition_op(a, p)?,
         "speed" => Op::Speed {
             speed: match a.0.get("speed") {
                 Some(Value::String(text)) => parse_speed(text)?,

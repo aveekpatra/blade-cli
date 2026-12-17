@@ -4,6 +4,7 @@ mod cli;
 mod client;
 mod commands;
 mod cuts;
+mod effects;
 mod engine;
 mod media_ops;
 mod motion;

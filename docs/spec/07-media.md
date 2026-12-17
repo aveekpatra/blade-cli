@@ -94,6 +94,16 @@ Re-encode. In every other case, or when `--codec` is `h264` or `hevc`, the engin
 
 ProRes goes through `AVAssetExportSession` with the ProRes 422 preset, scaled the same way.
 
+### Zooms, transitions and the look
+
+When the project has any, every export re-encodes, ProRes through the reader and writer too, and `--codec copy` refuses. Each frame the reader hands over goes through Core Image on the GPU before the encoder: the held frame of a dissolve, the camera's crop, the look and a cover, in the order [Zooms, transitions and the look](12-effects.md) gives. Frames with nothing on them go to the encoder as they are. The background with its shadow, and the mask for the rounded corners, are drawn once per export. Color management is off, so drawn frames and untouched frames match where they meet. Dissolves hold frames decoded once at the start, from the file under the held timeline frame.
+
+On an M1 Pro, 110 s of a 1612x1080 60 fps screen recording with a look on every frame and three zooms exported in 30 s, 3.6x real time, against about 3.8x without: the encoder still sets the pace.
+
+`frame --effects` draws one frame the same way and writes a JPEG, in about half a second.
+
+Where the picture changes, for `zoom`, is measured like `motion`: the picture every 0.25 s at 192 pixels wide, and for each pair of samples the share of pixels that changed and the box around them, from the 5th to the 95th percentile of their columns and rows. Only the samples in the range are decoded, on up to four threads. The 10-minute recording above took 11 s for `zoom --auto` over all of it.
+
 `--codec auto` chooses copy when it can and H.264 otherwise.
 
 On an M1 Pro the H.264 hardware encoder tops out near 230 frames a second at 1612x1080 (about 400 megapixels a second) however it is fed: settings, input range and parallel sessions make no difference. HEVC reaches about 320. So a 1080p60 screen recording exports at about 3.8x real time in H.264 and 5.3x in HEVC; 720p60 at about 6x. A 4-minute cut of a screen recording came out at 40 MB (1.3 Mbps) instead of 120 MB (4 Mbps) with the old `AVAssetExportSession` preset, in the same time and with less CPU.

@@ -85,9 +85,10 @@ The guide is written the way ego-browser's is: short sections of exact rules, ea
 5. Look at frames only to place a cut, narrowing from `scenes` to one `--every 1f` sheet, and stop once the answer is visible.
 6. Cut with one command per decision, `--dry-run`, `apply` batches; check the join once; undo only your own edits.
 7. Recipes for screen recordings and for the user's notes.
-8. Starting and ending a reply: unlock, then report the ranges, the new length and the rev, and any export path.
-9. The user's control: the app is optional, never touch source files or overwrite exports unasked.
-10. Export: copy or H.264, and H.264 for files the user will upload. Errors, each with what to do. Commands not in this build, which the guide says not to call.
+8. Zooms, transitions and the look, only when the user asks: recordings from Screen Studio already zoom while recording and draw their own background, and a zoom added afterwards looks softer. Check each zoom with `frame --effects`.
+9. Starting and ending a reply: unlock, then report the ranges, the new length and the rev, and any export path.
+10. The user's control: the app is optional, never touch source files or overwrite exports unasked.
+11. Export: copy or H.264, and H.264 for files the user will upload. Errors, each with what to do. Commands not in this build, which the guide says not to call.
 
 ## Typical jobs
 

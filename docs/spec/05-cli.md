@@ -67,7 +67,7 @@ jobs     filmstrip s3 62%
 |---|---|
 | `blade timeline [range]` | Clips in order. Alias `ls`. |
 | `blade sources` | Imported files: codec, size, rate, length, status. |
-| `blade frame <time> [--width 960] [--source <id>] [--out <file>]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. |
+| `blade frame <time> [--width 960] [--source <id>] [--out <file>] [--effects]` | Renders one frame to a JPEG and prints its path. With `--source`, the time is in that source, not on the timeline. With `--effects`, the zooms, transitions and look are drawn on it, as the export draws them. |
 | `blade sheet <range or time> [--count 12 \| --every <time> \| --around <n> \| --scenes] [--cols 4] [--width 1600] [--out <file>]` | Renders a contact sheet: many frames in one image, each labeled. Prints its path. With `--scenes`, one tile for the range's first frame and one after each big change, as `scenes` finds them: a storyboard in one command. |
 | `blade sheet <time> <time>...` | One tile per time. |
 | `blade audio <range> [--step 0.5s]` | Loudness in dBFS per step, as text. |
@@ -143,6 +143,14 @@ m4  done  off timeline (0:44.100) you    remove the logo bit  [1 reply]
 | `blade voice <v>... [--lane <n>] [--volume <dB>] [--duck <dB>] [--fade-in <time>] [--fade-out <time>] [--loop \| --no-loop]` | Sets the lane and level of lines. The same flags work when laying files down. |
 | `blade voice <v> --at <time>` | Places an audio line somewhere else. |
 | `blade unvoice <v>...` | Takes voice lines out. |
+| `blade zoom <range>... [--at x,y \| --on <words>] [--scale 2x] [--ease 1s]` | Shows part of the picture larger over each range. The point is `--at`, the words `--on` finds on screen, or where the picture changes in the range. See [Zooms, transitions and the look](12-effects.md). |
+| `blade zoom <z>... [--at x,y \| --on <words>] [--scale] [--ease] [--range <range>]` | Changes zooms. `--range` moves a zoom to other footage. |
+| `blade zoom --auto [range] [--scale] [--dry-run]` | Adds zooms where the change on screen stays in one small area, like typing or a menu opening. |
+| `blade unzoom <z>... \| all` | Takes zooms out. |
+| `blade zooms` | Every zoom: where it is, its scale and point, its ease, who made it. Flags zooms whose footage was cut. |
+| `blade transition <dissolve \| black \| white \| none> <cut>... [--length 0.5s]` | Sets the transition at cuts: a clip id or a time where a clip starts, `start` for a fade in, `end` for a fade out, or `all` for every cut between clips. |
+| `blade transitions` | Every cut with its transition. |
+| `blade look [--background <name \| #rrggbb[,#rrggbb...] \| file>] [--padding 6%] [--radius 1.5%] [--shadow 0.5] [--off]` | Sets the frame around the picture, or prints it with no flags. Padding and radius take a percent of the shorter side or pixels. |
 | `blade cuts [range]` | Every join where the picture does not carry on, with how much of the picture jumps across it: `seamless`, `jump` or `new screen`. |
 | `blade voices` | The audio lines by lane: where each plays, how long, its level, and what it says. Flags lines on one lane that overlap, lines past the end, and lines whose picture was cut. |
 | `blade speed <factor> <range>...` | Plays the frames faster or slower: `2x`, `0.5x`, `150%`, from 0.1x to 32x. `1x` sets normal speed. The sound keeps its pitch. |

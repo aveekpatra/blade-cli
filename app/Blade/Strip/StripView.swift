@@ -305,6 +305,8 @@ private struct StripClips: View, Equatable {
             }
 
             if !index.voices.isEmpty { drawVoices(&gc, width: size.width) }
+            if index.hasZoomRow { drawZooms(&gc, width: size.width) }
+            if !index.transitions.isEmpty { drawTransitions(&gc, width: size.width) }
 
             // Selection from I to O, over the voice lines too.
             let end = Lane.end(voiceRows: index.voiceRows)
@@ -380,6 +382,43 @@ private struct StripClips: View, Equatable {
                 let name = right - left >= 20
                     ? drawName(&gc, line.name, in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height)) : nil
                 if !line.level.isEmpty { drawLevel(&gc, line.level, bar: bar, width: width, around: name) }
+            }
+        }
+
+        /// One bar per zoom in the row under the waveform, with its scale.
+        private func drawZooms(_ gc: inout GraphicsContext, width: CGFloat) {
+            for zoom in index.zooms {
+                let x0 = layout.x(zoom.start), x1 = layout.x(zoom.end)
+                if x0 > width { break }
+                guard x1 >= 0 else { continue }
+                let bar = CGRect(x: x0 + 1, y: Lane.voiceTop, width: max(x1 - x0 - 2, 2), height: Lane.voiceHeight)
+                gc.fill(Path(roundedRect: bar, cornerRadius: 3, style: .continuous), with: .color(Ink.zoom))
+                let left = max(bar.minX, 0) + 5, right = min(bar.maxX, width) - 4
+                if right - left >= 24 {
+                    var text = String(format: "%.2f", zoom.scale)
+                    while text.hasSuffix("0") { text.removeLast() }
+                    if text.hasSuffix(".") { text.removeLast() }
+                    _ = drawName(&gc, "Zoom \(text)x", in: CGRect(x: left, y: bar.minY, width: right - left, height: bar.height))
+                }
+            }
+        }
+
+        /// A small diamond on the top edge of the clips at each cut with a
+        /// transition, inside the strip at the start and the end.
+        private func drawTransitions(_ gc: inout GraphicsContext, width: CGFloat) {
+            let d: CGFloat = 4
+            for (frame, _) in index.transitions {
+                var x = layout.x(frame)
+                if frame == 0 { x += d + 1 } else if frame == index.length { x -= d + 1 }
+                guard x > -d, x < width + d else { continue }
+                let y = Lane.clipsTop + 1
+                var diamond = Path()
+                diamond.move(to: CGPoint(x: x, y: y - d))
+                diamond.addLine(to: CGPoint(x: x + d, y: y))
+                diamond.addLine(to: CGPoint(x: x, y: y + d))
+                diamond.addLine(to: CGPoint(x: x - d, y: y))
+                diamond.closeSubpath()
+                gc.fill(diamond, with: .color(Ink.transition))
             }
         }
 

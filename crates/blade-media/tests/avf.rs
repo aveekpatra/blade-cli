@@ -447,6 +447,7 @@ fn two_pieces(clips: &Clips, codec: Codec, name: &str) -> ExportPlan {
         audio: true,
         container: Container::Mp4,
         out: clips.dir.join(name),
+        effects: None,
     }
 }
 
@@ -611,4 +612,114 @@ fn export_cancels() {
     let plan = two_pieces(clips, Codec::H264, "cancelled.mp4");
     let result = Avf.export(&plan, &|_| false);
     assert!(matches!(result, Err(MediaError::Cancelled)), "{result:?}");
+}
+
+/// One pixel of frame `n` of a video, as red, green, blue.
+fn pixels(path: &Path, n: u32) -> (u32, u32, Vec<u8>) {
+    let size = ffprobe(path, "stream=width,height");
+    let mut it = size.lines().map(|l| l.trim().parse::<u32>().unwrap());
+    let (w, h) = (it.next().unwrap(), it.next().unwrap());
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-vf", &format!("select=eq(n\\,{n})"), "-vframes", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .expect("run ffmpeg");
+    assert_eq!(output.stdout.len(), (w * h * 3) as usize, "frame {n} of {}", path.display());
+    (w, h, output.stdout)
+}
+
+fn pixel(frame: &(u32, u32, Vec<u8>), x: u32, y: u32) -> [i32; 3] {
+    let i = ((y * frame.0 + x) * 3) as usize;
+    [frame.2[i] as i32, frame.2[i + 1] as i32, frame.2[i + 2] as i32]
+}
+
+fn near(a: [i32; 3], b: [i32; 3], by: i32) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= by)
+}
+
+/// Mean difference over an 80 pixel block of two frames around (cx, cy).
+fn block_difference(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>), cx: u32, cy: u32) -> f64 {
+    let mut total = 0i64;
+    let mut count = 0i64;
+    for y in cy - 40..cy + 40 {
+        for x in cx - 40..cx + 40 {
+            let (p, q) = (pixel(a, x, y), pixel(b, x, y));
+            total += p.iter().zip(q).map(|(m, n)| (m - n).abs() as i64).sum::<i64>();
+            count += 3;
+        }
+    }
+    total as f64 / count as f64
+}
+
+#[test]
+fn export_draws_zooms_transitions_and_the_look() {
+    use blade_core::effects::{Background, Blend, Color, Cover, Look, Move, Rect, Scene};
+    use blade_media::ExportEffects;
+    let Some(clips) = clips() else { return };
+    let look = Look {
+        background: Background {
+            colors: vec!["#ff0000".into()],
+            image: None,
+        },
+        padding: 0.1,
+        radius: 0.02,
+        shadow: 0.5,
+    };
+    let zoomed = Rect::zoomed(0.5, 0.5, 2.0);
+    let scene = Scene {
+        moves: vec![
+            Move { start: 10, end: 10, from: Rect::FULL, to: zoomed },
+            Move { start: 30, end: 30, from: zoomed, to: Rect::FULL },
+        ],
+        covers: vec![Cover { start: 60, end: 74, color: Color::Black, from: 0.0, to: 1.0 }],
+        blends: vec![Blend { start: 40, end: 45, frame: 45, from: 0.0, to: 0.5 }],
+        zooms: vec![],
+        look: Some(look.clone()),
+    };
+    let mut plan = two_pieces(clips, Codec::H264, "effects.mp4");
+    plan.effects = Some(ExportEffects {
+        scene,
+        offset: 0,
+        fps: 30.0,
+        held: vec![(45, clips.landscape.clone(), 0.5)],
+    });
+    let started = Instant::now();
+    check_export(&plan);
+    eprintln!("effects export: {:?}", started.elapsed());
+    // A copy cannot draw.
+    let mut copy = plan.clone();
+    copy.codec = Codec::Copy;
+    copy.out = clips.dir.join("effects-copy.mp4");
+    assert!(Avf.export(&copy, &|_| true).is_err());
+
+    // The same with the look only, to compare the zoom against.
+    let mut plain = two_pieces(clips, Codec::H264, "look.mp4");
+    plain.effects = Some(ExportEffects {
+        scene: Scene { look: Some(look), ..Scene::default() },
+        offset: 0,
+        fps: 30.0,
+        held: vec![],
+    });
+    Avf.export(&plain, &|_| true).unwrap();
+
+    let red = [255, 0, 0];
+    let first = pixels(&plan.out, 5);
+    assert!(near(pixel(&first, 4, 4), red, 24), "background {:?}", pixel(&first, 4, 4));
+    assert!(!near(pixel(&first, 640, 360), red, 24), "the picture shows in the middle");
+    // Held zoom: the middle is the picture at twice the size, not as it was.
+    let (with_zoom, without) = (pixels(&plan.out, 20), pixels(&plain.out, 20));
+    assert!(near(pixel(&with_zoom, 4, 4), red, 24), "the look stays around the zoom");
+    // Off the middle, a zoom about the middle moves what shows: the test
+    // pattern's bars are twice as wide.
+    let moved = block_difference(&with_zoom, &without, 900, 300);
+    assert!(moved > 20.0, "the zoom changed the picture: {moved}");
+    // Before the zoom the two match.
+    let (a, b) = (pixels(&plan.out, 5), pixels(&plain.out, 5));
+    let same = block_difference(&a, &b, 900, 300);
+    assert!(same < 4.0, "no zoom yet: {same}");
+    // The last frame is covered in black, background and all.
+    let last = pixels(&plan.out, 74);
+    assert!(near(pixel(&last, 4, 4), [0, 0, 0], 16), "covered {:?}", pixel(&last, 4, 4));
+    assert!(near(pixel(&last, 640, 360), [0, 0, 0], 16));
 }

@@ -110,10 +110,15 @@ Markers are called notes in the app. The person thinks "leave a note here", not 
 | Cmd-Return | Hand the timeline back, or hand the project to a waiting agent |
 | Cmd-O | Add files |
 | Cmd-E | Export |
-| Cmd-Plus, Cmd-Minus, Shift-Z | Zoom in, out, fit |
+| Cmd-Plus, Cmd-Minus, Shift-Z | Zoom the timeline in, out, fit |
+| Z | Zoom the picture over the selection, or the next 3 s. The engine points it where the picture changes. |
+| Option-click the picture | Point the zoom at the playhead there, or make a 3 s one pointed there |
+| T, Shift-T | A dissolve, or a dip to black, at the cut nearest the playhead. The same key again takes it away. |
 | ? | Show all keys |
 
 Single-letter keys are handled by the window, not by menu shortcuts, so they never fire while the person types a note.
+
+The Picture menu holds the same zoom and transition actions, dips to white, fades at the start and end, and the look's backgrounds, so each is a click away. Fine changes to zooms and the look go through the agent or the CLI.
 
 Mouse: click the picture's play button, or the 5 s buttons beside it. Click the notes lane to leave a note there. Click or drag in the timeline to move the playhead. Drag a clip to move it and drag its edge to trim it. On a clip at another speed the edge follows the pointer and the app turns the distance into source frames by the clip's speed. Pinch to zoom. Drop files anywhere on the window to add them to the end.
 
@@ -135,6 +140,12 @@ Several agents can work at once, the way several agents can drive ego-browser. E
 - The right side of the title bar shows the last thing an agent did or read, like `claude  cut 2 ranges` or `claude  searching for "outlook"`, with the name in blue, for a few seconds.
 - While an agent waits in `blade wait`, the same spot says `claude is waiting`. Cmd-Return opens a card for an optional message, and Return in it hands the project back.
 - `blade say` puts its text in that spot. `blade show` moves the playhead. `blade play` plays a range.
+
+## Zooms, transitions and the look
+
+The picture shows them as the video plays, as the export will draw them: the look behind and around the picture, the camera moving in and out, dips and fades over the frame, and a dissolve's held frame over the picture. The video plays into an `AVPlayerLayer` as before; the camera moves that layer inside a layer clipped to the picture's rounded corners, and plain layers draw the background, the shadow, the held frame and the cover. A display link sets them once per screen refresh from the player's time, and runs only while the project has moves, covers or dissolves. Nothing is decoded twice: the held frames of dissolves are decoded once from the composition. Motion blur is not drawn, in the app or the export.
+
+On the timeline, zooms are a row of bars under the waveform, above the audio lines, each with its scale, like `Zoom 2x`. A transition is a small white diamond on the top edge of the clips at its cut, inside the strip for the fades at the start and the end.
 
 ## Motion
 
@@ -182,7 +193,7 @@ Debug builds read these environment variables, like LexyOS:
 
 - `BLADE_DEMO=1` loads a built-in demo project and skips the engine.
 - `BLADE_SNAPSHOT=<path>` writes a PNG of the window two seconds after launch and quits.
-- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips, 100 notes, 40 voice lines and some held frames, `update` shows the update button for a made-up 9.9.9. States combine with commas, like `big,playing`.
+- `BLADE_STATE` sets up a state before the snapshot: `note` puts the playhead on a note, `compose` opens an empty note card, `keys` opens the keys sheet, `select` makes an I-to-O selection, `playing` plays, `zoom` zooms in 8x with the playhead in the middle, `big` loads a project with 1,000 clips, 100 notes, 40 voice lines and some held frames, `update` shows the update button for a made-up 9.9.9, `look` gives the demo a look, a held zoom and a dissolve. States combine with commas, like `big,playing`.
 - `BLADE_TIMING=1` prints how long each timeline draw takes to stderr, in all builds: `clips` for the clip layer, `marks` for the playhead layer.
 
 An agent uses these to look at UI changes without clicking through the app.

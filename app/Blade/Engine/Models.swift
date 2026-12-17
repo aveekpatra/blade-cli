@@ -79,9 +79,13 @@ struct Clip: Codable, Identifiable, Equatable, Sendable {
     /// The JSON `length`: frames on the timeline when the clip plays faster
     /// or slower than normal. Absent at normal speed.
     var stretched: Int? = nil
+    /// What happens at the cut where it starts; on the first clip, a fade in.
+    var transition: Transition? = nil
+    /// A fade out at its end, while it is the last clip.
+    var ending: Transition? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, source, muted
+        case id, source, muted, transition, ending
         case srcIn = "in"
         case srcOut = "out"
         case stretched = "length"
@@ -316,6 +320,10 @@ struct ProjectState: Codable, Equatable, Sendable {
     /// Who holds the timeline. The store keeps its own copy, because `lock`
     /// events change it between states.
     var lock: LockInfo? = nil
+    /// The frame around the picture, or none.
+    var look: Look? = nil
+    /// Zooms and transitions on the timeline, worked out by the engine.
+    var scene: PictureScene? = nil
 
     static let empty = ProjectState(name: "Blade", fps: Fps(30), size: Size(width: 1920, height: 1080), rev: 0,
                                     sources: [], timeline: [], markers: [])
@@ -371,8 +379,16 @@ struct TimelineIndex: Sendable {
     /// Voice lines on the timeline, by start. Lines whose picture was cut
     /// are left out.
     private(set) var voices: [PlacedVoice] = []
-    /// Rows the voice lines need: one per lane in use, 0 without voice lines.
+    /// Rows under the waveform: one for zooms when there are any, then one
+    /// per lane of voice lines in use.
     private(set) var voiceRows = 0
+    /// Zooms on the timeline, by start, drawn in the first row under the
+    /// waveform.
+    private(set) var zooms: [PictureScene.PlacedZoom] = []
+    /// Cuts with a transition, as timeline frames; the end of the timeline
+    /// when the last clip fades out.
+    private(set) var transitions: [(frame: Int, transition: Transition)] = []
+    var hasZoomRow: Bool { !zooms.isEmpty }
 
     /// A voice line with where it plays now.
     struct PlacedVoice: Sendable {
@@ -417,7 +433,13 @@ struct TimelineIndex: Sendable {
         for (marker, span) in zip(state.markers, spans) {
             if let span, spanByID[marker.id] == nil { spanByID[marker.id] = span }
         }
+        zooms = (state.scene?.zooms ?? []).sorted { $0.start < $1.start }
+        for (i, clip) in timeline.enumerated() {
+            if let t = clip.transition { transitions.append((starts[i], t)) }
+            if i == timeline.count - 1, let t = clip.ending { transitions.append((length, t)) }
+        }
         placeVoices(state)
+        if hasZoomRow { voiceRows += 1 }
     }
 
     /// Each voice line starts where its picture first shows and lasts
@@ -439,7 +461,7 @@ struct TimelineIndex: Sendable {
             guard let start = position(of: voice.at) else { continue }
             let end = voice.loops ? length : min(start + voice.length, length)
             guard end > start else { continue }
-            voices.append(PlacedVoice(voice: voice, span: start..<end, row: rows[voice.lane] ?? 0,
+            voices.append(PlacedVoice(voice: voice, span: start..<end, row: (rows[voice.lane] ?? 0) + (hasZoomRow ? 1 : 0),
                                       name: names[voice.source] ?? voice.id))
         }
         voices.sort { ($0.span.lowerBound, $0.span.upperBound) < ($1.span.lowerBound, $1.span.upperBound) }

@@ -16,7 +16,7 @@ use blade_core::protocol::Request;
 use blade_core::time::{Frame, Span, format_time, parse_delta, parse_time};
 use blade_core::{Error, Fps, Result};
 use blade_media::{
-    Codec, Container, ExportPiece, ExportPlan, FrameRequest, MediaError, Quality, SheetRequest,
+    Codec, Container, DrawnFrame, ExportEffects, ExportPiece, ExportPlan, FrameRequest, MediaError, Quality, SheetRequest,
     SheetTile, VoicePiece, frames_for,
 };
 use serde_json::{Value, json};
@@ -290,9 +290,58 @@ pub fn start_filmstrips(engine: &Arc<Engine>, shared: &Shared) {
 
 // MARK: frame and sheet
 
+/// `blade frame <time> --effects`: the frame with its zooms, transitions
+/// and look drawn on, as the export will draw it.
+fn drawn_frame(engine: &Arc<Engine>, req: &Request, a: &Args, width: u32) -> Result<Value> {
+    if a.str("source").is_some() {
+        return Err(Error::BadArgs("--effects draws timeline frames; leave out --source".into()));
+    }
+    let shared = engine.pick(req.project.as_deref())?;
+    let (request, label) = {
+        let p = shared.lock().unwrap();
+        let project = p.project();
+        let t = time(project, a.need("time")?)?;
+        let (s, k, clip) = footage_at(project, t)?;
+        let whole = Span::new(0, project.timeline.len());
+        let effects = export_effects(project, whole)?.unwrap_or(ExportEffects {
+            scene: blade_core::effects::Scene::default(),
+            offset: 0,
+            fps: project.fps.as_f64(),
+            held: Vec::new(),
+        });
+        let out = match a.str("out") {
+            Some(o) => PathBuf::from(o),
+            None => engine.dirs.cache.join("frames").join(format!(
+                "drawn-{}-r{}-f{t}-{width}.jpg",
+                p.name(),
+                project.rev
+            )),
+        };
+        let request = DrawnFrame {
+            path: check_online(s)?,
+            seconds: seconds(k, project.fps),
+            frame: t,
+            effects,
+            size: (project.size.width, project.size.height),
+            width,
+            out,
+        };
+        (request, format!("{} f{t} {clip}", format_time(t, project.fps)))
+    };
+    if let Some(dir) = request.out.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    engine.media.drawn_frame(&request).map_err(media_error)?;
+    let path = request.out.display().to_string();
+    Ok(json!({ "path": path, "label": label, "text": path }))
+}
+
 pub fn frame(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
     let width = a.u64("width").unwrap_or(960).clamp(16, 8192) as u32;
     let shared = engine.pick(req.project.as_deref())?;
+    if a.bool("effects") {
+        return drawn_frame(engine, req, a, width);
+    }
     let (path, frame, fps, hash, label) = {
         let p = shared.lock().unwrap();
         let project = p.project();
@@ -645,12 +694,14 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             voices.sort_by(|x, y| x.at.total_cmp(&y.at));
         }
         let scaled = pieces.iter().any(ExportPiece::is_scaled);
+        let effects = export_effects(project, within)?;
         let (codec, why) = pick_codec(
             a.str("codec").unwrap_or("auto"),
             &used,
             size,
             scaled,
             !voices.is_empty(),
+            effects.is_some(),
         )?;
         let quality = match a.str("quality").unwrap_or("high") {
             "small" => Quality::Small,
@@ -668,6 +719,7 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
             audio: !a.bool("no_audio"),
             container,
             out: partial,
+            effects,
         };
         (plan, p.name().to_string(), why)
     };
@@ -749,15 +801,46 @@ pub fn export(engine: &Arc<Engine>, req: &Request, a: &Args) -> Result<Value> {
 }
 
 /// `auto` copies samples when every clip allows it. Returns the codec and why.
+/// The zooms, transitions and look the export draws over `within`, with
+/// the frames its dissolves hold. None when there is nothing to draw.
+fn export_effects(project: &blade_core::model::Project, within: Span) -> Result<Option<ExportEffects>> {
+    let scene = blade_core::effects::scene(project);
+    if scene.is_empty() {
+        return Ok(None);
+    }
+    let fps = project.fps;
+    let mut held = Vec::new();
+    for blend in &scene.blends {
+        if blend.end < within.start || blend.start >= within.end {
+            continue;
+        }
+        let Some((i, offset)) = project.timeline.locate(blend.frame) else {
+            continue;
+        };
+        let clip = &project.timeline.clips[i];
+        let s = source(project, &clip.source)?;
+        held.push((blend.frame, check_online(s)?, seconds(clip.source_at(offset), fps)));
+    }
+    Ok(Some(ExportEffects {
+        scene,
+        offset: within.start,
+        fps: fps.as_f64(),
+        held,
+    }))
+}
+
 fn pick_codec(
     asked: &str,
     sources: &[Source],
     size: Size,
     scaled: bool,
     voices: bool,
+    effects: bool,
 ) -> Result<(Codec, String)> {
     let mismatch = if scaled {
         Some("some clips play at another speed".to_string())
+    } else if effects {
+        Some("zooms, transitions or a look are drawn".to_string())
     } else if voices {
         Some("voice lines are mixed in".to_string())
     } else {

@@ -115,6 +115,10 @@ The usual way to cut a recording to a voiceover:
 
 Audio line edits do not go through undo, the same as markers: `voice --at`, the level flags and `unvoice` change them back. Fit and hold do.
 
+## Zooms, transitions and the look
+
+`zoom`, `transition` and `look` add the polish of a screen recording tool: see [Zooms, transitions and the look](12-effects.md). Transitions are kept on clips, so undo, redo and batches cover them like any timeline edit, and `transition` can be an item in `blade apply`. Zooms and the look are not timeline edits, like audio lines: `zoom z3 --scale`, `unzoom` and `look --off` change them back.
+
 ## Checking cuts
 
 `cuts [range]` lists every join on the timeline where the picture does not carry on: each place two clips meet that did not come from one split. For each it compares the last frame before the join with the first frame after, at 640 pixels wide, and gives the share of pixels that differ:
@@ -158,7 +162,7 @@ While an agent works, it holds the timeline, the way an agent in ego-browser hol
 - While an agent holds it, the person can watch, play, scrub, select and leave notes, but timeline edits answer `locked`. The app frames the window in blue, says who is working and on what, and offers Take Over (Cmd-.).
 - Taking over gives the hold to the person for 2 minutes after their last edit. Agents can still read, but their edits answer `taken_over` until the person hands back (Cmd-Return) or the hold lapses. An agent that gets `taken_over` stops and asks the person.
 - The hold lives in the engine's memory. A restart frees it. Notes, exports and `status` are never held up.
-- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `speed`, `fit`, `hold`, `voice`, `unvoice`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
+- Timeline edits are `split`, `delete`, `keep`, `move`, `copy`, `insert`, `trim`, `mute`, `unmute`, `speed`, `fit`, `hold`, `voice`, `unvoice`, `zoom`, `unzoom`, `transition`, `look`, `undo`, `redo`, `restore`, `apply`, `add`, `set` and `relink`. A dry run is not an edit.
 
 ## Safety options
 

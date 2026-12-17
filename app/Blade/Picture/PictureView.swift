@@ -9,9 +9,18 @@ struct PictureView: View {
     @State private var hovering = false
 
     var body: some View {
-        picture
-        .contentShape(Theme.panel)
-        .onTapGesture { store.togglePlay() }
+        GeometryReader { geo in
+            picture
+                .contentShape(Theme.panel)
+                .onTapGesture(coordinateSpace: .local) { location in
+                    // Option-click aims the zoom under the playhead at that point.
+                    if NSEvent.modifierFlags.contains(.option), let point = footagePoint(location, in: geo.size) {
+                        store.aimZoom(x: point.x, y: point.y)
+                    } else {
+                        store.togglePlay()
+                    }
+                }
+        }
         .overlay(alignment: .bottom) {
             if !store.project.timeline.isEmpty {
                 Transport()
@@ -32,7 +41,9 @@ struct PictureView: View {
             // video costs an offscreen pass on every frame.
             ZStack {
                 Theme.panel.fill(Color.black)
-                PlayerView(player: playback.player, cornerRadius: Theme.pictureRadius).allowsHitTesting(false)
+                StageView(player: playback.player, size: store.project.size, fps: store.fps,
+                          scene: store.project.scene, cornerRadius: Theme.pictureRadius)
+                    .allowsHitTesting(false)
             }
         } else {
             ZStack {
@@ -45,6 +56,22 @@ struct PictureView: View {
             }
             .clipShape(Theme.panel)
         }
+    }
+
+    /// The point of the footage under a click, from 0 to 1 across and down,
+    /// through the look's padding and the camera at the playhead.
+    private func footagePoint(_ location: CGPoint, in size: CGSize) -> CGPoint? {
+        let w = CGFloat(max(store.project.size.width, 1)), h = CGFloat(max(store.project.size.height, 1))
+        let scale = min(size.width / w, size.height / h)
+        let canvas = CGRect(x: (size.width - w * scale) / 2, y: (size.height - h * scale) / 2, width: w * scale, height: h * scale)
+        let scene = store.project.scene
+        var pic = scene?.look?.pictureRect(in: canvas.size) ?? CGRect(origin: .zero, size: canvas.size)
+        pic.origin.x += canvas.minX
+        pic.origin.y += canvas.minY
+        guard pic.contains(location) else { return nil }
+        let camera = scene?.camera(at: Double(store.playhead)) ?? .full
+        let u = (location.x - pic.minX) / pic.width, v = (location.y - pic.minY) / pic.height
+        return CGPoint(x: camera.x + u * camera.w, y: camera.y + v * camera.h)
     }
 
     private var emptyState: some View {
@@ -62,15 +89,55 @@ private struct StandIn: View {
 
     var body: some View {
         if let clip = store.index.clip(at: store.playhead)?.clip {
-            ZStack(alignment: .bottomLeading) {
-                Demo.tint(for: clip.source)
-                RadialGradient(colors: [.clear, .black.opacity(0.45)], center: .center, startRadius: 120, endRadius: 900)
-                Text(store.project.source(clip.source)?.name ?? clip.source)
-                    .font(.mono(11))
-                    .foregroundStyle(Theme.tertiary)
-                    .padding(14)
+            let aspect = CGFloat(store.project.size.width) / CGFloat(max(store.project.size.height, 1))
+            let scene = store.project.scene
+            let t = Double(store.playhead)
+            GeometryReader { geo in
+                let look = scene?.look
+                let pic = look?.pictureRect(in: geo.size) ?? CGRect(origin: .zero, size: geo.size)
+                let short = min(geo.size.width, geo.size.height)
+                let camera = scene?.camera(at: t) ?? .full
+                ZStack(alignment: .topLeading) {
+                    if let look {
+                        LinearGradient(colors: look.background.cgColors.map { Color(cgColor: $0) },
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+                    footage(clip)
+                        .frame(width: pic.width / camera.w, height: pic.height / camera.h)
+                        .offset(x: -camera.x / camera.w * pic.width, y: -camera.y / camera.h * pic.height)
+                        .frame(width: pic.width, height: pic.height, alignment: .topLeading)
+                        .clipShape(RoundedRectangle(cornerRadius: (look?.radius ?? 0) * short, style: .continuous))
+                        .shadow(color: .black.opacity(look.map { _ in Look.shadowAlpha } ?? 0),
+                                radius: (look?.shadow ?? 0) * Look.shadowBlur * short / 2,
+                                y: (look?.shadow ?? 0) * Look.shadowBlur * short / 3)
+                        .offset(x: pic.minX, y: pic.minY)
+                    if let shade = scene?.cover(at: t) {
+                        (shade.white ? Color.white : Color.black).opacity(shade.alpha)
+                    }
+                }
             }
-            .aspectRatio(CGFloat(store.project.size.width) / CGFloat(max(store.project.size.height, 1)), contentMode: .fit)
+            .aspectRatio(aspect, contentMode: .fit)
+        }
+    }
+
+    private func footage(_ clip: Clip) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            Demo.tint(for: clip.source)
+            RadialGradient(colors: [.clear, .black.opacity(0.45)], center: .center, startRadius: 120, endRadius: 900)
+            // A grid, so a zoom shows in a still frame.
+            Canvas { gc, size in
+                var lines = Path()
+                for i in 1..<12 {
+                    let x = size.width * CGFloat(i) / 12, y = size.height * CGFloat(i) / 12
+                    lines.addRect(CGRect(x: x, y: 0, width: 1, height: size.height))
+                    lines.addRect(CGRect(x: 0, y: y, width: size.width, height: 1))
+                }
+                gc.fill(lines, with: .color(.white.opacity(0.06)))
+            }
+            Text(store.project.source(clip.source)?.name ?? clip.source)
+                .font(.mono(11))
+                .foregroundStyle(Theme.tertiary)
+                .padding(14)
         }
     }
 }

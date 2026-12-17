@@ -147,6 +147,9 @@ pub enum Command {
         source: Option<String>,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Draw the zooms, transitions and look on it, as the export will.
+        #[arg(long)]
+        effects: bool,
     },
     /// Render many labeled frames into one image and print its path.
     Sheet {
@@ -423,6 +426,72 @@ pub enum Command {
     /// Every join where the picture does not carry on, with how much of the
     /// picture jumps across it.
     Cuts { range: Option<String> },
+    /// Show part of the picture larger over a range, with the camera
+    /// easing in and out. Or change zooms already made (z3). With --auto,
+    /// place zooms where the screen changes in one small area.
+    Zoom {
+        /// Ranges to zoom, like 1:02..1:08 or c4; zoom ids to change; or,
+        /// with --auto, the range to look in (default: everything).
+        items: Vec<String>,
+        /// The point to zoom into: across,down from 0 to 1, like 0.3,0.6.
+        /// Default: where the picture changes in the range.
+        #[arg(long)]
+        at: Option<String>,
+        /// Zoom on these words on screen.
+        #[arg(long)]
+        on: Option<String>,
+        /// How many times larger, like 2x. Default 2x.
+        #[arg(long)]
+        scale: Option<String>,
+        /// Seconds the camera takes to move in, and out. Default 1s.
+        #[arg(long)]
+        ease: Option<String>,
+        /// New footage for a zoom already made.
+        #[arg(long)]
+        range: Option<String>,
+        /// Place zooms where the change on screen stays in one small area.
+        #[arg(long)]
+        auto: bool,
+    },
+    /// Take zooms out: ids like z3, or all.
+    Unzoom {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// The zooms: where each is, its scale and its point.
+    Zooms,
+    /// Set what happens at cuts: dissolve, black, white, or none. Cuts are
+    /// clip starts (c4 or a time), start, end, or all.
+    Transition {
+        kind: String,
+        #[arg(required = true)]
+        cuts: Vec<String>,
+        /// How long, like 0.5s. Default 0.5s.
+        #[arg(long)]
+        length: Option<String>,
+    },
+    /// Every cut and its transition.
+    Transitions,
+    /// The frame around the picture: background, padding, rounded corners,
+    /// shadow. With no flags, prints it.
+    Look {
+        /// graphite, dusk, ocean, mint, sand, paper, black; a color like
+        /// #1d1d1f; two or three joined with commas; or an image file.
+        #[arg(long)]
+        background: Option<String>,
+        /// Space around the picture, like 6% or 64px.
+        #[arg(long)]
+        padding: Option<String>,
+        /// Corner radius of the picture, like 1.5% or 16px.
+        #[arg(long)]
+        radius: Option<String>,
+        /// Shadow under the picture, 0 to 1.
+        #[arg(long)]
+        shadow: Option<String>,
+        /// Take the look away: the picture fills the frame.
+        #[arg(long)]
+        off: bool,
+    },
     /// Play ranges faster or slower: 2x, 0.5x, 150%. 1x is normal speed.
     Speed {
         speed: String,
@@ -583,6 +652,15 @@ impl Command {
                 }
             }
             Command::Apply { file: Some(file) } => fix(file),
+            Command::Look { background: Some(background), .. } => {
+                // A file path, not a name or a color.
+                if !background.starts_with('#')
+                    && std::path::Path::new(&*background).exists()
+                    && let Ok(abs) = std::path::absolute(&*background)
+                {
+                    *background = abs.display().to_string();
+                }
+            }
             Command::Relink { path, .. } => fix(path),
             Command::Export { file, .. } => fix(file),
             _ => {}

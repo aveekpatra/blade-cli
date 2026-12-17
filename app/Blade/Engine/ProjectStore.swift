@@ -436,6 +436,76 @@ final class ProjectStore {
         send("trim", ["clip": clip, start ? "start" : "end": String(format: "%+df", frames)])
     }
 
+    // MARK: Zooms, transitions and the look. See docs/spec/12-effects.md.
+
+    /// The zoom showing at the playhead, if any.
+    var zoomAtPlayhead: PictureScene.PlacedZoom? {
+        project.scene?.zooms?.first { $0.start <= playhead && playhead < $0.end }
+    }
+
+    /// Z: a zoom over the selection, or the next 3 seconds. The engine
+    /// aims it where the picture changes; Option-click aims it by hand.
+    func addZoom() {
+        guard mayEdit(), index.length > 0 else { return }
+        let range = selection ?? playhead..<min(playhead + Int((3 * fps.value).rounded()), index.length)
+        guard !range.isEmpty else { return }
+        send("zoom", ["items": ["f\(range.lowerBound)..f\(range.upperBound)"]])
+        inPoint = nil
+        outPoint = nil
+    }
+
+    /// Option-click on the picture: the zoom at the playhead zooms into that
+    /// point of the footage. With no zoom there, a new 3 second one does.
+    func aimZoom(x: Double, y: Double) {
+        guard mayEdit() else { return }
+        let at = String(format: "%.3f,%.3f", min(max(x, 0), 1), min(max(y, 0), 1))
+        if let zoom = zoomAtPlayhead {
+            send("zoom", ["items": [zoom.id], "at": at])
+        } else if index.length > 0 {
+            let end = min(playhead + Int((3 * fps.value).rounded()), index.length)
+            guard end > playhead else { return }
+            send("zoom", ["items": ["f\(playhead)..f\(end)"], "at": at])
+        }
+    }
+
+    func removeZoom() {
+        guard let zoom = zoomAtPlayhead, mayEdit() else { return }
+        send("unzoom", ["ids": [zoom.id]])
+    }
+
+    /// The cut nearest the playhead: a clip start other than the first.
+    private var nearestCut: Int? {
+        index.starts.dropFirst().min { abs($0 - playhead) < abs($1 - playhead) }
+    }
+
+    /// T and Shift-T: a dissolve, or a dip to black, at the cut nearest the
+    /// playhead. The same again takes it away.
+    func setTransition(_ kind: String) {
+        guard mayEdit(), let cut = nearestCut else { return }
+        let i = index.starts.firstIndex(of: cut)
+        let current = i.map { project.timeline[$0].transition?.kind }
+        let next = current == kind ? "none" : kind
+        send("transition", ["kind": next, "cuts": ["f\(cut)"]])
+    }
+
+    /// A fade in at the start, or a fade out at the end, through black.
+    func setFade(atEnd: Bool) {
+        guard mayEdit(), let clip = atEnd ? project.timeline.last : project.timeline.first else { return }
+        let has = atEnd ? clip.ending != nil : clip.transition != nil
+        send("transition", ["kind": has ? "none" : "black", "cuts": [atEnd ? "end" : "start"]])
+    }
+
+    /// A named background with the default padding, corners and shadow, or
+    /// nil for no look.
+    func setLook(_ background: String?) {
+        guard mayEdit() else { return }
+        if let background {
+            send("look", ["background": background])
+        } else {
+            send("look", ["off": true])
+        }
+    }
+
     func undo() { if mayEdit() { send("undo") } }
     func redo() { if mayEdit() { send("redo") } }
 
@@ -562,6 +632,16 @@ final class ProjectStore {
             hoverInNotes = true
         case "hoverclips":
             hoverFrame = 2600
+        case "look":
+            // A look, a zoom held at the playhead, and a dissolve.
+            playhead = 1200
+            project.look = Look(background: Background(colors: ["#4b3f9e", "#d9706f"]), padding: 0.06, radius: 0.015, shadow: 0.5)
+            let zoomed = CameraRect.zoomed(x: 0.3, y: 0.4, scale: 2)
+            project.scene = PictureScene(
+                moves: [.init(start: 1000, end: 1030, from: .full, to: zoomed), .init(start: 1500, end: 1530, from: zoomed, to: .full)],
+                zooms: [.init(id: "z1", start: 1000, end: 1530, scale: 2), .init(id: "z2", start: 3600, end: 3900, scale: 1.5)],
+                look: project.look)
+            project.timeline[2].transition = Transition(kind: "dissolve", frames: 15)
         case "nonotes":
             project.markers = []
         case "update":

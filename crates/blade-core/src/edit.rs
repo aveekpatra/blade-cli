@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::effects::{Look, Transition, Zoom, ZoomChange};
 use crate::model::{Anchor, Marker, MarkerStatus, Mix, Project, Reply, Size, Source, Voice};
 use crate::time::{Fps, Frame, Span, format_range, format_seconds, format_time};
 use crate::timeline::{Clip, Timeline, format_speed};
@@ -91,6 +92,28 @@ pub enum Op {
         voices: Vec<String>,
         mix: Mix,
     },
+    /// Shows part of the picture larger. See docs/spec/12-effects.md.
+    Zoom {
+        zoom: Zoom,
+    },
+    /// Changes zooms.
+    Rezoom {
+        zooms: Vec<String>,
+        change: ZoomChange,
+    },
+    Unzoom {
+        zooms: Vec<String>,
+    },
+    /// Sets the transition at the cuts at frames `at`, each the start of a
+    /// clip or the end of the timeline. None takes it away.
+    Transition {
+        at: Vec<Frame>,
+        transition: Option<Transition>,
+    },
+    /// Sets the frame around the picture, or takes it away.
+    Look {
+        look: Option<Look>,
+    },
     /// Several timeline edits as one change and one undo step.
     Batch {
         ops: Vec<Op>,
@@ -151,6 +174,7 @@ impl Op {
                 | Op::Speed { .. }
                 | Op::Fit { .. }
                 | Op::Hold { .. }
+                | Op::Transition { .. }
                 | Op::Batch { .. }
                 | Op::Undo { .. }
                 | Op::Redo { .. }
@@ -626,6 +650,83 @@ fn apply_op(p: &mut Project, op: &Op, history: &dyn Fn(u64) -> Option<Timeline>)
                 mix.apply(v);
             }
             format!("mix {}", voices.join(" "))
+        }
+        Op::Zoom { zoom } => {
+            if p.zoom(&zoom.id).is_some() {
+                return Err(Error::BadArgs(format!("zoom `{}` already exists", zoom.id)));
+            }
+            zoom.check()?;
+            p.ids.zoom = p.ids.zoom.max(id_number(&zoom.id));
+            p.zooms.push(zoom.clone());
+            format!(
+                "zoom {} {}x at {:.2},{:.2}",
+                zoom.id,
+                crate::effects::format_scale(zoom.scale),
+                zoom.x,
+                zoom.y
+            )
+        }
+        Op::Rezoom { zooms, change } => {
+            for id in zooms {
+                if p.zoom(id).is_none() {
+                    return Err(Error::NotFound(format!("no zoom `{id}`")));
+                }
+            }
+            for z in p.zooms.iter_mut().filter(|z| zooms.contains(&z.id)) {
+                change.apply(z);
+                z.check()?;
+            }
+            format!("zoom {} changed", zooms.join(" "))
+        }
+        Op::Unzoom { zooms } => {
+            for id in zooms {
+                if p.zoom(id).is_none() {
+                    return Err(Error::NotFound(format!("no zoom `{id}`")));
+                }
+            }
+            p.zooms.retain(|z| !zooms.contains(&z.id));
+            format!("unzoom {}", zooms.join(" "))
+        }
+        Op::Transition { at, transition } => {
+            if let Some(t) = transition
+                && t.frames < 1
+            {
+                return Err(Error::BadArgs("a transition needs at least one frame".into()));
+            }
+            let end = p.timeline.len();
+            let starts: Vec<Frame> = p.timeline.placed().map(|(s, _)| s).collect();
+            for &t in at {
+                if t != end && starts.binary_search(&t).is_err() {
+                    return Err(Error::BadArgs(format!(
+                        "{} is not a cut. A transition goes where a clip starts, or at the end",
+                        format_time(t, fps)
+                    )));
+                }
+            }
+            for &t in at {
+                if t == end
+                    && let Some(last) = p.timeline.clips.last_mut()
+                {
+                    last.ending = *transition;
+                }
+                if let Ok(i) = starts.binary_search(&t) {
+                    p.timeline.clips[i].transition = *transition;
+                }
+            }
+            let what = transition.map_or("none".to_string(), |t| {
+                format!("{} {}s", t.kind.name(), format_seconds(t.frames, fps))
+            });
+            format!("transition {what} at {}", count(at.len(), "cut"))
+        }
+        Op::Look { look } => {
+            if let Some(look) = look {
+                look.check()?;
+            }
+            p.look = look.clone();
+            match look {
+                Some(_) => "look set".to_string(),
+                None => "look off".to_string(),
+            }
         }
         Op::Batch { ops } => {
             if let Some(op) = ops.iter().find(|op| !is_batchable(op)) {

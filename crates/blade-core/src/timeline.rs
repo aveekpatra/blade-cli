@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::effects::Transition;
 use crate::time::{Frame, Span};
 use crate::{Error, Result};
 
@@ -23,6 +24,13 @@ pub struct Clip {
     pub muted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<Frame>,
+    /// What happens at the cut where it starts: a dissolve, or a dip
+    /// through black or white. On the first clip, a fade in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+    /// A fade out at its end. Counts only while it is the last clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Transition>,
 }
 
 /// Speeds `speed` accepts: 0.1x to 32x.
@@ -74,6 +82,10 @@ impl Clip {
     fn split_off(&mut self, t: Frame, id: String) -> Clip {
         let mut right = self.clone();
         right.id = id;
+        // The transition stays at the left part's start; the ending moves
+        // to the right part's end.
+        right.transition = None;
+        self.ending = None;
         match self.length {
             None => {
                 right.src_in += t;
@@ -176,6 +188,8 @@ pub struct Ids {
     pub job: u32,
     #[serde(default)]
     pub voice: u32,
+    #[serde(default)]
+    pub zoom: u32,
 }
 
 impl Ids {
@@ -422,6 +436,8 @@ impl Timeline {
             src_out: src.end,
             muted: false,
             length: None,
+            transition: None,
+            ending: None,
         };
         self.clips.insert(i, clip);
         Ok(id)
@@ -526,6 +542,8 @@ impl Timeline {
             src_out: frame + 1,
             muted: true,
             length: Some(length),
+            transition: None,
+            ending: None,
         };
         held.settle();
         self.clips.insert(at, held);
@@ -713,6 +731,8 @@ mod tests {
                 src_out,
                 muted: false,
                 length: None,
+                transition: None,
+                ending: None,
             })
             .collect();
         (Timeline { clips }, ids)
@@ -1018,6 +1038,8 @@ mod tests {
             src_out: 200,
             muted: false,
             length: Some(50),
+            transition: None,
+            ending: None,
         };
         assert_eq!(fast.source_at(0), 100);
         assert_eq!(fast.source_at(1), 102);
@@ -1029,6 +1051,8 @@ mod tests {
         assert_eq!(fast.offset_of(199), 49);
         let slow = Clip {
             length: Some(200),
+            transition: None,
+            ending: None,
             ..fast.clone()
         };
         assert_eq!(slow.source_at(0), 100);

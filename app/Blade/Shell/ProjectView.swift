@@ -105,6 +105,17 @@ private struct KeyHandling: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onKeyPress(characters: CharacterSet(charactersIn: "zZtT")) { press in
+                guard store.composer == nil, !store.showKeys,
+                      !press.modifiers.contains(.command), !press.modifiers.contains(.option) else { return .ignored }
+                switch press.characters {
+                case "z": store.addZoom()
+                case "t": store.setTransition("dissolve")
+                case "T": store.setTransition("black")
+                default: return .ignored
+                }
+                return .handled
+            }
             .onKeyPress(keys: [.space, "j", "k", "l", "i", "o", "x", "m", "b", "d", "[", "]"]) { press in
                 guard store.composer == nil, !store.showKeys else { return .ignored }
                 switch press.key {

@@ -79,6 +79,19 @@ impl MediaBackend for FakeMedia {
             })
             .collect())
     }
+    fn activity(&self, _: &Path, step: f64, samples: std::ops::Range<usize>) -> blade_media::Result<Vec<blade_media::Area>> {
+        // Typing in a small field near the bottom left from 2 s to 4 s.
+        Ok(samples
+            .take_while(|&i| (i as f64 + 1.0) * step < 10.0)
+            .map(|i| match i as f64 * step {
+                t if (2.0..4.0).contains(&t) => blade_media::Area {
+                    change: 0.003,
+                    area: Some([0.1, 0.7, 0.2, 0.05]),
+                },
+                _ => blade_media::Area { change: 0.0, area: None },
+            })
+            .collect())
+    }
     fn read_text(
         &self,
         _: &Path,
@@ -421,6 +434,59 @@ fn voice_lines_fit_and_hold() {
     );
     rig.ok("unvoice", json!({ "ids": ["v1"] }));
     assert_eq!(rig.code("unvoice", json!({ "ids": ["v1"] })), "not_found");
+}
+
+#[test]
+fn zooms_transitions_and_the_look() {
+    let rig = Rig::new("effects");
+    rig.ok("new", json!({ "name": "trip", "fps": "30" }));
+    rig.ok("add", json!({ "files": [rig.file("a.mov"), rig.file("b.mov")] }));
+    // A zoom at a point, then one placed from where the picture changes.
+    let text = rig.ok("zoom", json!({ "items": ["1..3"], "at": "0.25,0.75", "scale": "2.5x" }));
+    assert!(text.contains("zoom z1 2.5x at 0.25,0.75"), "{text}");
+    let text = rig.ok("zoom", json!({ "items": ["c2"] }));
+    assert!(text.contains("zoom z2 2x at 0.20,0.72"), "{text}");
+    let list = rig.ok("zooms", json!({}));
+    assert!(list.contains("z1    0:01.000..0:03.000"), "{list}");
+    assert!(list.contains("z2    0:10.000..0:20.000"), "{list}");
+    // Words on screen.
+    let text = rig.ok("zoom", json!({ "items": ["z1"], "on": "verified", "range": "2..3.5" }));
+    assert!(text.contains("zoom z1 changed"), "{text}");
+    let list = rig.ok("zooms", json!({}));
+    assert!(list.contains("z1    0:02.000..0:03.500") && list.contains("1.5x  at 0.35,0.13"), "{list}");
+    assert_eq!(rig.code("zoom", json!({ "items": ["z1"], "on": "not there" })), "not_found");
+    // A zoom follows its footage: cut a second before it.
+    rig.ok("delete", json!({ "ranges": ["0..1"] }));
+    assert!(rig.ok("zooms", json!({})).contains("z1    0:01.000..0:02.500"));
+    // Zoom ids are ranges.
+    assert!(rig.ok("sheet", json!({ "target": ["z1"] })).contains("jpg"));
+    rig.ok("unzoom", json!({ "ids": ["all"] }));
+    assert!(rig.ok("zooms", json!({})).contains("no zooms"));
+    // Auto: the typing in each clip gets a zoom.
+    let text = rig.ok("zoom", json!({ "auto": true }));
+    assert!(text.contains("added 2 zooms"), "{text}");
+    // Run again: those stretches already have zooms.
+    assert!(rig.ok("zoom", json!({ "auto": true })).contains("no zooms"));
+
+    // Transitions sit at cuts and go through undo.
+    assert_eq!(rig.code("transition", json!({ "kind": "dissolve", "cuts": ["4.5"] })), "bad_args");
+    let text = rig.ok("transition", json!({ "kind": "dissolve", "cuts": ["c2"], "length": "1s" }));
+    assert!(text.contains("transition dissolve 1.000s at 1 cut"), "{text}");
+    rig.ok("transition", json!({ "kind": "black", "cuts": ["start", "end"] }));
+    let list = rig.ok("transitions", json!({}));
+    assert!(list.contains("cut before c2") && list.contains("dissolve 1.000s"), "{list}");
+    assert!(list.contains("end") && list.contains("black 0.500s"), "{list}");
+    rig.ok("undo", json!({}));
+    assert!(!rig.ok("transitions", json!({})).contains("black"));
+
+    // The look.
+    assert!(rig.ok("look", json!({})).contains("no look"));
+    let text = rig.ok("look", json!({ "background": "dusk", "padding": "8%" }));
+    assert!(text.contains("background  dusk") && text.contains("padding     8%"), "{text}");
+    assert_eq!(rig.code("look", json!({ "background": "plaid" })), "bad_args");
+    assert_eq!(rig.code("look", json!({ "padding": "90%" })), "bad_args");
+    rig.ok("look", json!({ "off": true }));
+    assert!(rig.ok("look", json!({})).contains("no look"));
 }
 
 #[test]

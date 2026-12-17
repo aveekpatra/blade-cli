@@ -27,6 +27,12 @@ struct KeysSheet: View {
         ([.symbol("delete.left")], "Remove and close the gap"),
         ([.symbol("command"), .text("Z")], "Undo"),
     ]
+    private let polish: [Row] = [
+        ([.text("Z")], "Zoom the picture here"),
+        ([.symbol("option"), .text("click")], "Aim the zoom"),
+        ([.text("T")], "Dissolve at the cut"),
+        ([.symbol("shift"), .text("T")], "Dip to black at the cut"),
+    ]
     private let other: [Row] = [
         ([.symbol("command"), .text(".")], "Take over from the agent"),
         ([.symbol("command"), .symbol("return")], "Hand back to the agent"),
@@ -44,6 +50,7 @@ struct KeysSheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     section("Watch", watch)
                     section("Notes", notes)
+                    section("Polish", polish)
                 }
                 VStack(alignment: .leading, spacing: 22) {
                     section("Cut", cut)

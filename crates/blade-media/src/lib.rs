@@ -107,6 +107,15 @@ pub struct ExportPiece {
     pub duration: f64,
 }
 
+/// How the picture changed between two samples: the share of pixels that
+/// changed, and the box around them as x, y, w, h from the top left, 0..1,
+/// from the 5th to the 95th percentile of their places.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Area {
+    pub change: f32,
+    pub area: Option<[f32; 4]>,
+}
+
 /// One join to compare: the frame before it and the frame after it, each
 /// as a file and seconds after its first frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +179,38 @@ pub struct ExportPlan {
     pub container: Container,
     /// The engine passes `<file>.partial` and renames it when this returns Ok.
     pub out: PathBuf,
+    /// Zooms, transitions and the look, when there are any.
+    pub effects: Option<ExportEffects>,
+}
+
+/// One frame drawn with its zooms, transitions and look, as a JPEG.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawnFrame {
+    pub path: PathBuf,
+    /// Seconds into the file.
+    pub seconds: f64,
+    /// Its timeline frame, for the effects.
+    pub frame: Frame,
+    pub effects: ExportEffects,
+    /// The project's size.
+    pub size: (u32, u32),
+    /// Width of the JPEG.
+    pub width: u32,
+    pub out: PathBuf,
+}
+
+/// What the export draws over the picture. See docs/spec/12-effects.md.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportEffects {
+    /// In timeline frames.
+    pub scene: blade_core::effects::Scene,
+    /// The timeline frame at the start of the output.
+    pub offset: Frame,
+    /// The project's frame rate.
+    pub fps: f64,
+    /// Frames that dissolves hold still: the timeline frame, and the file
+    /// and seconds into it that show there.
+    pub held: Vec<(Frame, PathBuf, f64)>,
 }
 
 /// One line of text read from a frame. The box is measured from the top
@@ -223,6 +264,12 @@ pub trait MediaBackend: Send + Sync {
     /// the share of pixels (0..1) that clearly changed between sample `i`
     /// and sample `i + 1`.
     fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>>;
+    /// Like `motion` for samples `samples` only, with where the change
+    /// was: entry `k` compares sample `samples.start + k` with the next.
+    fn activity(&self, path: &Path, step: f64, samples: std::ops::Range<usize>) -> Result<Vec<Area>> {
+        let _ = (path, step, samples);
+        Err(MediaError::NotImplemented("activity"))
+    }
     /// For each join, the share of pixels (0..1) that differ between the
     /// frame before it and the frame after it.
     fn jumps(&self, joins: &[Join]) -> Result<Vec<f32>>;
@@ -238,6 +285,11 @@ pub trait MediaBackend: Send + Sync {
     /// Transcribes the first audio track on the device, sentence by
     /// sentence, with word times.
     fn transcribe(&self, path: &Path, progress: &dyn Fn(f32) -> bool) -> Result<Vec<Sentence>>;
+    /// One frame with its zooms, transitions and look drawn on.
+    fn drawn_frame(&self, request: &DrawnFrame) -> Result<()> {
+        let _ = request;
+        Err(MediaError::NotImplemented("drawn frames"))
+    }
     /// `progress` gets 0..1 and returns false to cancel.
     fn export(&self, plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()>;
 }

@@ -22,6 +22,7 @@ objc2-av-foundation = { version = "0.3", default-features = false, features = [
     "objc2-core-foundation",
     "objc2-core-graphics",
     "objc2-core-media",
+    "objc2-core-video",
     "AVAsset",
     "AVAudioMix",
     "AVAudioProcessingSettings",
@@ -60,9 +61,29 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGImage",
     "CGPath",
 ] }
+objc2-core-image = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-core-video",
+    "CIColor",
+    "CIContext",
+    "CIFilter",
+    "CIImage",
+    "CIVector",
+] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+] }
 objc2-core-media = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-audio-types",
+    "objc2-core-video",
     "CMBase",
     "CMFormatDescription",
     "CMSampleBuffer",
@@ -83,6 +104,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSEnumerator",
     "NSError",
+    "NSNull",
     "NSObject",
     "NSString",
     "NSURL",

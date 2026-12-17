@@ -39,6 +39,10 @@ enum Ink {
     /// A voice line's level, and where a looping line starts over.
     static let level = Color.white.opacity(0.45)
     static let repeatMark = Color.white.opacity(0.22)
+    /// Zooms: a little brighter than voice lines, so the two rows read apart.
+    static let zoom = Color.white.opacity(0.2)
+    /// A transition at a cut.
+    static let transition = Color.white.opacity(0.85)
 
     static func of(_ note: Marker) -> Color {
         !note.isOpen ? done : note.byAgent ? agent : you

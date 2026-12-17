@@ -8,6 +8,7 @@
 
 mod decode;
 mod draw;
+mod effects;
 mod export;
 mod motion;
 mod pool;
@@ -50,6 +51,14 @@ impl MediaBackend for Avf {
 
     fn motion(&self, path: &Path, step: f64) -> Result<Vec<f32>> {
         motion::motion(path, step)
+    }
+
+    fn activity(&self, path: &Path, step: f64, samples: std::ops::Range<usize>) -> Result<Vec<crate::Area>> {
+        motion::activity(path, step, samples)
+    }
+
+    fn drawn_frame(&self, request: &crate::DrawnFrame) -> Result<()> {
+        autoreleasepool(|_| effects::drawn_frame(request))
     }
 
     fn jumps(&self, joins: &[crate::Join]) -> Result<Vec<f32>> {

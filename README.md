@@ -10,9 +10,10 @@ It is built for screen recordings, demos and talks. Things people ask Claude to 
 - "Remove the bit where I opened Outlook by mistake."
 - "Speed up the slow parts to 4x."
 - "Here are ten voiceover files. Put each one over the screen it talks about and make the video fit them."
+- "Fade in at the start and out at the end."
 - "Do my notes."
 
-Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover and music under the picture. It does not do color, effects, titles or transitions, and it will not. Use Final Cut or DaVinci Resolve for those.
+Blade cuts, trims, joins, reorders, speeds up and slows down, and lays a voiceover and music under the picture. When you ask for them, it also adds transitions at cuts, zooms, and a background with padding, rounded corners and a shadow. It does not record, and it does not do color grading or titles. Use Final Cut or DaVinci Resolve for those.
 
 ## Install
 
@@ -34,7 +35,7 @@ To check that everything works, run `blade doctor`.
 
 ## Updates
 
-From 0.5.0, Blade updates itself. When a new version is out, an **Update to 0.5.1** button shows in the window's title bar. Click it and Blade downloads the update, closes, and opens again as the new version. Your projects stay as they are. The `blade` command and the Claude skill update with it.
+From 0.5.0, Blade updates itself. When a new version is out, an **Update to 0.6.1** button shows in the window's title bar. Click it and Blade downloads the update, closes, and opens again as the new version. Your projects stay as they are. The `blade` command and the Claude skill update with it.
 
 - Blade checks when it opens and every 6 hours. Blade > Check for Updates... checks now.
 - From Terminal: `blade update`, or `blade update --check` to only look.
@@ -86,6 +87,19 @@ Ask Claude for it: "Add some free jazz under the voiceover." Claude lays the son
 
 Use music you are allowed to use. Pixabay Music is free and needs no credit. For YouTube, skip tracks marked "Content ID registered", or the upload can get a claim.
 
+## Zooms, transitions and the look
+
+All of this is off until you ask for it, and Claude does not add it on its own. If you record with Screen Studio, zoom there: it zooms while recording, at full resolution, and draws its own background. A zoom added afterwards scales up the recorded pixels, so it looks softer. Blade's zooms and backgrounds are for recordings made without such a tool, or for the odd zoom the recording missed. Transitions work on any recording.
+
+Ask Claude: "Fade in and out", "Dissolve between the two parts", "Zoom on the Save button at 1:20", "Put it on the dusk background". Or do it yourself:
+
+- Select a stretch with I and O, or put the playhead before the moment, and press Z. Blade zooms in on the part of the screen that changes there, then out again.
+- Option-click the picture to point the zoom under the playhead somewhere else.
+- T puts a dissolve at the cut nearest the playhead, Shift-T a dip to black. Press it again to take it away.
+- The Picture menu has fades at the start and end, and the backgrounds.
+
+Blade has no pointer data, so it finds where to zoom from the picture itself: where pixels change, and where text sits on screen. The picture in the window shows zooms, transitions and the background as the video plays, the same as the export. Undo takes back transitions; take a zoom or a background away from the Picture menu, or ask Claude.
+
 ## Keys
 
 | Key | Does |
@@ -98,6 +112,8 @@ Use music you are allowed to use. Pixabay Music is free and needs no credit. For
 | I, O | Start and end of a selection |
 | M | Leave a note |
 | B | Cut at the playhead |
+| Z | Zoom the picture here |
+| T, Shift-T | Dissolve or dip to black at the nearest cut |
 | Delete | Remove the selection and close the gap |
 | Cmd-Z, Shift-Cmd-Z | Undo, redo |
 | Cmd-. | Take over from Claude |
@@ -105,11 +121,11 @@ Use music you are allowed to use. Pixabay Music is free and needs no credit. For
 | Cmd-E | Export |
 | ? | All keys |
 
-With the mouse, you can drag a clip to move it, drag its edge to trim it, and pinch to zoom.
+With the mouse, you can drag a clip to move it, drag its edge to trim it, and pinch to zoom the timeline. Option-click the picture to point a zoom.
 
 ## Exporting
 
-Cmd-E saves an MP4. When the cuts allow it, Blade copies the video without re-encoding, so the export runs at disk speed and loses no quality. When it has to re-encode (other speeds, a voiceover, mixed footage), it uses the Mac's hardware encoder and picks a bit rate from your footage. A 4-minute 1080p screen recording comes out at 40 to 50 MB.
+Cmd-E saves an MP4. When the cuts allow it, Blade copies the video without re-encoding, so the export runs at disk speed and loses no quality. When it has to re-encode (other speeds, a voiceover, zooms or a background, mixed footage), it uses the Mac's hardware encoder and picks a bit rate from your footage. A 4-minute 1080p screen recording comes out at 40 to 50 MB.
 
 Claude can export other formats for you: HEVC, ProRes, a smaller file, or just part of the timeline.
 
@@ -173,6 +189,7 @@ blade speed 4x "$(blade still --ranges)"  # speed up every wait
 blade voice ~/vo/*.mp3                    # lay a voiceover under the picture
 blade voice song.mp3 --lane 2 --volume -20dB --duck -12dB --fade-in 1.5s --fade-out 3s
 blade cuts                                # joins where the picture jumps
+blade transition black start end          # fade in and out
 ```
 
 The skill follows the same layout as ego-browser's. The installer writes it to `~/.claude/skills/blade` with a SHA-256 for every file, and Blade.app puts back any file that goes missing, changes or falls out of date. The skill tells Claude to run `blade skill` for the guide that matches the installed version.
@@ -193,7 +210,7 @@ make release     # zipped Release app and SHA256SUMS, in dist/
 ### Layout
 
 ```
-crates/blade-core   model, time syntax, timeline edits, journal, protocol types
+crates/blade-core   model, time syntax, timeline edits, zooms and transitions, journal, protocol types
 crates/blade-media  MediaBackend trait and the AVFoundation backend
 crates/blade        the blade binary: CLI and engine
 helper/             blade-see: screen text and speech on device
@@ -205,3 +222,5 @@ docs/spec/          the spec
 ### Spec
 
 Start at [docs/spec/README.md](docs/spec/README.md). The spec is the source of truth. Code that disagrees with it is a bug in one or the other. The [roadmap](docs/spec/11-roadmap.md) lists what is done and what is next.
+
+The zoom and transition math follows two open source screen recorders, Reframed and Screenize. See [THIRD-PARTY.md](THIRD-PARTY.md).

@@ -39,10 +39,11 @@ While you work you hold the timeline, so the user's edits cannot shift the times
 | `m3`, `m3.end` | where note 3 starts, or ends |
 | `c4`, `c4.end` | where clip 4 starts, or ends |
 | `v2`, `v2.end` | where audio line 2 starts, or ends |
+| `z3`, `z3.end` | where zoom 3 starts, or ends |
 | `start`, `end` | the edges of the timeline |
 | `m3-10f`, `c4.end+0.5s` | any of these plus or minus frames or seconds |
 
-A range `a..b` includes `a` and stops before `b`. A note, clip or audio line id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
+A range `a..b` includes `a` and stops before `b`. A note, clip, audio line or zoom id is a range too. Times are on the timeline, not in the source file; after a cut, the same moment has a new time. Blade prints times with milliseconds rounded up, so anything it prints pastes back to the same frame.
 
 ## Find the moment: text first, then frames
 
@@ -209,12 +210,58 @@ blade voice ~/Music/song.mp3 --lane 2 --at 0 --volume -20dB --duck -12dB --fade-
 
 Audio line changes (`voice`, `unvoice`, the level flags) do not go through undo; `fit` and `hold` do.
 
+## Zooms, transitions and the look
+
+Blade can add the polish that screen recording tools add: zooms, transitions at cuts, and a frame around the picture. Use them only when the user asks. Most recordings come from Screen Studio or a tool like it, which zooms while recording and draws its own background. A zoom added in Blade scales up pixels that are already there, so it looks softer than a zoom made while recording, and a second background around a recorded one looks wrong. Never add these to a recording that already has them. When the user does ask, do it after the cuts and the voiceover, since zooms follow their footage but every cut changes what they cover.
+
+```bash
+blade zoom --auto --dry-run                # where the screen changes in one small area: typing, a menu
+blade zoom --auto                          # add those zooms
+blade zoom 1:02..1:08 --on "Save changes"  # zoom on words on screen
+blade zoom 1:02..1:08 --at 0.3,0.7         # zoom on a point: across, down, 0 to 1 from the top left
+blade zoom z3 --scale 1.6 --at 0.55,0.8    # change a zoom: --scale, --at, --on, --ease, --range
+blade zooms                                # every zoom: where, how large, where it points
+blade unzoom z3                            # or: blade unzoom all
+blade frame 1:05 --effects                 # the frame as the export will draw it
+```
+
+- A zoom moves in over its first second and out over its last (`--ease` sets it), so give it at least 3 s. Zooms less than a second apart pan from one to the next without moving out.
+- Zoom on what the viewer must read or watch: the field being typed in, the button about to be clicked, the result that appears. Do not zoom on a whole page or during a scroll.
+- 1.5x to 2x for most things. 2.5x and up hides where on the screen the viewer is.
+- Check every zoom with `frame --effects` at its middle. If the thing is cut off at an edge, move `--at` toward it.
+- `zoom` without `--at` or `--on` points where the picture changes in the range.
+
+Transitions go at cuts, the start of a clip:
+
+```bash
+blade transition dissolve c4               # at the cut before clip 4; a time at a cut works too
+blade transition black start end           # fade in from black, fade out to black
+blade transition dissolve all --length 0.4s
+blade transitions                          # every cut and its transition
+blade transition none c4                   # take one away
+```
+
+A dissolve suits a jump in time within one task. A dip to black suits the start, the end, and a change of topic. Most cuts in a screen recording need neither: leave them plain. Transitions go through undo like cuts.
+
+The look frames the picture: a background, padding, rounded corners and a shadow.
+
+```bash
+blade look --background dusk               # graphite, dusk, ocean, mint, sand, paper, black
+blade look --background "#0f172a,#1e3a8a" --padding 6% --radius 1.5% --shadow 0.5
+blade look --background ~/Pictures/wall.jpg
+blade look                                 # print it
+blade look --off
+```
+
+Tell the user which zooms, transitions or look you added. Zoom and look changes do not go through undo: change them back with the same commands. Exports with any of these re-encode.
+
 ## Review before you export
 
 1. `blade cuts`: no `jump` you have not looked at.
 2. `blade voices`: nothing overlaps on lane 1, nothing is cut, nothing runs past the end except music that loops.
-3. `blade sheet start..end --count 24`: one look at the whole video. Every task should show its action and its result.
-4. Export and check the length.
+3. If there are zooms, `blade zooms`: none is `off`, and each one checked with `frame --effects`.
+4. `blade sheet start..end --count 24`: one look at the whole video. Every task should show its action and its result.
+5. Export and check the length.
 
 ## Notes from the user
 

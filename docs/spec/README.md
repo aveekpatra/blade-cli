@@ -17,6 +17,7 @@ Read them in this order:
 9. [App](09-app.md). Layout, look, keys.
 10. [Agent skill](10-skill.md). How Claude learns to use Blade.
 11. [Roadmap](11-roadmap.md). What ships when.
+12. [Zooms, transitions and the look](12-effects.md). The polish of screen recording tools, after the recording.
 
 ## Rules that shape everything
 

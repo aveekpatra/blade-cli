@@ -17,7 +17,8 @@ use objc2_av_foundation::{
     AVAssetExportPresetAppleProRes422LPCM, AVAssetExportPresetPassthrough, AVAssetExportSession,
     AVAssetExportSessionStatus, AVAssetReader, AVAssetReaderAudioMixOutput, AVAssetReaderOutput,
     AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetReaderVideoCompositionOutput,
-    AVAssetTrack, AVAssetWriter, AVAssetWriterInput, AVAssetWriterStatus, AVFileType,
+    AVAssetTrack, AVAssetWriter, AVAssetWriterInput, AVAssetWriterInputPixelBufferAdaptor,
+    AVAssetWriterStatus, AVFileType,
     AVFileTypeAppleM4V, AVFileTypeMPEG4, AVFileTypeQuickTimeMovie, AVMediaType, AVMediaTypeAudio,
     AVAudioMixInputParameters, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
     AVMutableComposition,
@@ -33,6 +34,7 @@ use objc2_core_foundation::{CGAffineTransform, CGSize};
 use objc2_core_media::{CMTime, CMTimeRange, kCMTimeZero};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL, ns_string};
 
+use super::effects;
 use super::source::{Source, display_size, ns_error, seconds};
 use crate::{Codec, Container, ExportPiece, ExportPlan, MediaError, Quality, Result, VoicePiece};
 
@@ -67,6 +69,12 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
             "a copy cannot change speed. Export with --codec h264".into(),
         ));
     }
+    let draws = plan.effects.as_ref().is_some_and(|e| !e.scene.is_empty());
+    if plan.codec == Codec::Copy && draws {
+        return Err(MediaError::Media(
+            "a copy cannot draw zooms, transitions or a look. Export with --codec h264".into(),
+        ));
+    }
     if plan.codec == Codec::Copy && plan.audio && !plan.voices.is_empty() {
         return Err(MediaError::Media(
             "a copy cannot mix in audio lines. Export with --codec h264".into(),
@@ -93,7 +101,8 @@ pub fn export(plan: &ExportPlan, progress: &dyn Fn(f32) -> bool) -> Result<()> {
     // The writer mixes every audio track into one; the ProRes export session
     // would keep each voice track as a stream of its own.
     let mix_voices = plan.audio && !plan.voices.is_empty();
-    if matches!(plan.codec, Codec::H264 | Codec::Hevc) || (plan.codec == Codec::ProRes && mix_voices) {
+    // Drawn frames go through the reader and writer, ProRes too.
+    if matches!(plan.codec, Codec::H264 | Codec::Hevc) || (plan.codec == Codec::ProRes && (mix_voices || draws)) {
         return encode(&composition, plan, &placed, mix.as_deref(), progress);
     }
     let session = session(&composition, plan, &placed)?;
@@ -747,6 +756,21 @@ fn encode(
             Some(&video_settings),
         )
     };
+    // Zooms, transitions and the look: frames go through Core Image and
+    // into the encoder through a pixel buffer adaptor.
+    let mut draw = match &plan.effects {
+        Some(effects) if !effects.scene.is_empty() => {
+            let renderer = effects::Renderer::new(effects, plan.width, plan.height)?;
+            let adaptor = unsafe {
+                AVAssetWriterInputPixelBufferAdaptor::assetWriterInputPixelBufferAdaptorWithAssetWriterInput_sourcePixelBufferAttributes(
+                    &video_input,
+                    None,
+                )
+            };
+            Some(Draw { renderer, adaptor })
+        }
+        _ => None,
+    };
     let mut pumps = vec![(video_output, video_input, true)];
     if let Some(output) = audio_output {
         // ProRes keeps its sound uncompressed, like the ProRes preset.
@@ -801,6 +825,7 @@ fn encode(
                     input,
                     at: is_video.then_some(&at),
                     stop: &stop,
+                    draw: if *is_video { draw.take() } else { None },
                 };
                 scope.spawn(move || autoreleasepool(|_| pump.run()))
             })
@@ -867,6 +892,28 @@ fn failure(error: Option<Retained<NSError>>, fallback: &str) -> MediaError {
     }
 }
 
+/// Draws effects on video frames on their way to the encoder.
+struct Draw {
+    renderer: effects::Renderer,
+    adaptor: Retained<AVAssetWriterInputPixelBufferAdaptor>,
+}
+
+impl Draw {
+    /// Appends the sample's frame, drawn on when anything shows on it.
+    fn append(&mut self, sample: &objc2_core_media::CMSampleBuffer) -> Result<bool> {
+        let time = unsafe { sample.presentation_time_stamp() };
+        let Some(frame) = (unsafe { sample.image_buffer() }) else {
+            return Ok(true);
+        };
+        let t = self.renderer.frame_at(seconds(time));
+        if !self.renderer.draws(t) {
+            return Ok(unsafe { self.adaptor.appendPixelBuffer_withPresentationTime(&frame, time) });
+        }
+        let drawn = self.renderer.render(&frame, t)?;
+        Ok(unsafe { self.adaptor.appendPixelBuffer_withPresentationTime(&drawn, time) })
+    }
+}
+
 /// Moves samples from one reader output to one writer input.
 struct Pump<'a> {
     output: &'a AVAssetReaderOutput,
@@ -874,6 +921,7 @@ struct Pump<'a> {
     /// Where the last video sample sat, in seconds, for progress.
     at: Option<&'a AtomicU64>,
     stop: &'a AtomicBool,
+    draw: Option<Draw>,
 }
 
 // SAFETY: each output and input is used by one thread only, the pattern
@@ -888,7 +936,7 @@ enum Step {
 
 impl Pump<'_> {
     /// True when every sample was written, false when stopped or failed.
-    fn run(self) -> bool {
+    fn run(mut self) -> bool {
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return false;
@@ -905,11 +953,11 @@ impl Pump<'_> {
                     let time = seconds(unsafe { sample.presentation_time_stamp() });
                     at.store(time.to_bits(), Ordering::Relaxed);
                 }
-                if unsafe { self.input.appendSampleBuffer(&sample) } {
-                    Step::More
-                } else {
-                    Step::Failed
-                }
+                let appended = match &mut self.draw {
+                    Some(draw) => draw.append(&sample).unwrap_or(false),
+                    None => unsafe { self.input.appendSampleBuffer(&sample) },
+                };
+                if appended { Step::More } else { Step::Failed }
             });
             match step {
                 Step::More => {}
